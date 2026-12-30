@@ -347,6 +347,10 @@ await page.addInitScript(({ frame,profile }) => {
       if (data.type === 'discover') state.dropDiscovery=()=>{ this.close(); this.onclose?.(); };
       if (data.type === 'discover') setTimeout(() => this.onmessage?.({ data: JSON.stringify({ type: 'discovered', robots: state.fleetTest?[robot,{...robot,id:'lan-two',ipAddress:'192.168.1.21'}]:state.hasRobot?[robot]:[] }) }), 0);
       if (data.type === 'connect' && state.rejectOnce) {
+        state.clickedEndpoint = data.endpoint;
+        state.finishDiscovery = () => this.onmessage?.({data:JSON.stringify({type:"discovered",robots:[
+          robot,{...robot,id:"lan-late",name:"Late rover",ipAddress:"192.168.1.22"}
+        ]})});
         state.rejectOnce = false;
         setTimeout(() => this.onmessage?.({data:JSON.stringify({type:'error',message:'Expired discovery result.'})}),0);
         return;
@@ -419,7 +423,11 @@ try {
   await page.getByRole('button',{name:'Connect',exact:true}).click();
   await page.getByText('Expired discovery result.').waitFor();
   assert.equal(await page.getByRole('button',{name:'Connect',exact:true}).isEnabled(),true);
-  await page.getByRole('button',{name:'Connect',exact:true}).click();
+  assert.deepEqual(await page.evaluate(()=>window.__workspaceTest.clickedEndpoint),
+    {bridgeId:"desktop-lan",ipAddress:"192.168.1.20",commandPort:5555,observationPort:5556});
+  await page.evaluate(()=>window.__workspaceTest.finishDiscovery());
+  await page.getByText("192.168.1.22",{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Connect',exact:true}).first().click();
   await page.getByRole('button',{name:'Connect an agent'}).waitFor();
   assert.deepEqual(await page.evaluate(()=>window.__workspaceTest.calls.find(c=>c.command==='workspace_request'&&c.args.area==='ai'&&c.args.action==='discover')?.args.body),{});
   await page.locator('.connected-row').waitFor();

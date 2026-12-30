@@ -341,10 +341,25 @@ pub fn tools(lerobot: bool) -> Vec<Value> {
     }
     tools
 }
+// Only the immutable, Studio-authored definitions belong here. Tool listings
+// are still built separately so each turn can narrow its own capabilities.
+// Never cache robot state, access checks or a validation result.
+pub(super) type ToolIndex = HashMap<String, Value>;
+
+pub(super) fn index_tools(definitions: Vec<Value>) -> ToolIndex {
+    let mut index = HashMap::with_capacity(definitions.len());
+    for definition in definitions {
+        let name = definition["name"].as_str().expect("tool name").to_owned();
+        assert!(index.insert(name, definition).is_none(), "duplicate tool");
+    }
+    index
+}
+
+static DEFINITIONS: std::sync::LazyLock<ToolIndex> =
+    std::sync::LazyLock::new(|| index_tools(tools(true)));
+
 fn validate(name: &str, args: &Value) -> Result<(), String> {
-    let definition = tools(true)
-        .into_iter()
-        .find(|t| t["name"] == name)
+    let definition = DEFINITIONS.get(name)
         .ok_or("Unknown robot tool")?;
     validate_schema(&definition["inputSchema"],args)?;
     if name == "step_robot_joint" {
@@ -885,6 +900,10 @@ async fn stop_lerobot(app: &AppHandle, id: &str) -> Result<(), String> {
     history().entry(id.into()).or_default().active = None;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "dispatch_tests.rs"]
+mod dispatch_tests;
 
 #[cfg(test)]
 mod tests {

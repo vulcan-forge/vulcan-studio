@@ -47,7 +47,55 @@ Old protocol 3 hosts without a profile retain their existing behavior. They
 do not gain these identity and grant checks. Profiled shared kiosk sessions
 require bound LAN commands. A legacy client cannot acquire such a lease.
 
-## Reproduction and limits
+## Performance measurements
+
+Studio now publishes LAN candidates during the scan and keeps listening for
+late replies. The kiosk reads optional package metadata in the background.
+The worker polls the ZeroMQ monitors, observation sockets and a coalesced
+request wakeup together. The watchdog still runs on timeout. The native
+dispatcher indexes immutable tool definitions once and revalidates arguments,
+access, ownership and freshness on each request.
+
+The following paired measurements used Windows 11 x64, AMD Family 26 Model 68.
+All times are milliseconds. Each row measures a different interval. Speedups
+cannot be multiplied or interpreted as physical robot speed.
+
+| Interval | Samples per path | Previous p95 / p99 | New p95 / p99 | p95 ratio |
+| --- | ---: | ---: | ---: | ---: |
+| Discovery start to first candidate callback | 100 | 759.693 / 762.311 | 5.846 / 5.907 | 130× |
+| Native tool lookup and drive argument validation | 10,000 | 0.2655 / 0.2958 | 0.0021 / 0.0037 | 126× |
+| First state packet sent to fresh worker reply | 100 | 15.603 / 16.022 | 0.786 / 0.911 | 19.9× |
+| Same interval with 512 KiB camera payload | 100 | 16.042 / 16.455 | 1.219 / 1.461 | 13.2× |
+| Warm connect request to fresh worker reply | 100 | 45.684 / 46.740 | 30.997 / 31.075 | 1.47× |
+
+All listed trials completed. Discovery compares the first parsed reply with
+the former scan completion point in each loopback scan. The responder waits
+5 ms and answers all three probes. Neither timestamp includes rendering.
+The native benchmark alternates the original and indexed lookup using the
+same valid request after 100 warmups. It uses a GNU Rust test build with
+debug symbols off and the library built as rlib. It excludes IPC and
+transport. The packet benchmarks start after socket handshakes and use the
+parent process performance clock. Warm connect includes the wait for the
+next simulator publication, which limits the overall gain. Synthetic camera
+bytes exercise transport and extraction only.
+
+To reproduce from Studio, run the following with the bridge test dependencies
+installed and a separate checkout of the original connector at a2076c4.
+
+```sh
+bun run test:rust --bin VulcanStudio benchmark_first_candidate -- --ignored --nocapture
+bun run test:rust --bin VulcanStudio benchmark_dispatch_lookup -- --ignored --nocapture
+python tests/robot_bridge/benchmark_wake.py /path/to/original-studio
+```
+
+In a separate run of `benchmark_connector.py`, all 100 cold and 100 warm
+connections succeeded (p95 187.947 and 30.888 ms). All 40,000 paced drive
+and release pairs passed across both protocols and frame sizes. Profile
+worker response p95 was 0.322 ms with tiny frames and 0.314 ms with 512 KiB
+frames. The latter was slower than the historical 0.229 ms below. These
+separate runs do not demonstrate a consistent drive dispatch improvement.
+
+## Original connector baseline and limits
 
 Run `bun run test`, `bun run test:robot-bridge` and the native workspace
 tests. With the bridge test dependencies installed, run

@@ -28,7 +28,9 @@ SILENT_LINK_SECONDS = 10
 MAX_CAMERA_BYTES = 1024 * 1024
 context = zmq.Context()
 requests = queue.Queue()
-wake = threading.Event()
+wake = context.socket(zmq.PAIR)
+wake.bind("inproc://requests")
+notified = threading.Event()
 sessions = {}
 motion = MotionControls(sourccey_pb2)
 
@@ -39,16 +41,52 @@ def emit(request_id, data=None, error=None):
 
 
 def read_requests():
-    for line in sys.stdin:
-        if len(line) > 4096:
-            continue
-        try:
-            requests.put(json.loads(line))
-            wake.set()
-        except ValueError:
-            continue
-    requests.put({"op": "shutdown"})
-    wake.set()
+    # Each socket belongs to one thread. The queue holds requests, the inproc
+    # signal lets stdin and live robot traffic wake the same poll operation.
+    with context.socket(zmq.PAIR) as notify:
+        notify.connect("inproc://requests")
+        def submit(request):
+            requests.put(request)
+            # One reader, at most one outstanding wake, even for an IPC burst.
+            if not notified.is_set():
+                notified.set()
+                notify.send(b"")
+
+        for line in sys.stdin:
+            if len(line) > 4096:
+                continue
+            try:
+                request = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(request, dict):
+                continue
+            submit(request)
+            if request.get("op") == "shutdown":
+                return
+        submit({"op": "shutdown"})
+
+
+def wait_for_work():
+    if not requests.empty():
+        return
+    # Rebuild the small watch set after link changes, so no closed monitor
+    # survives a reconnect. Never wait for writability of a command socket.
+    poller = zmq.Poller()
+    poller.register(wake, zmq.POLLIN)
+    for session in sessions.values():
+        for channel in CHANNELS:
+            monitor = session.get(channel + "_monitor")
+            if monitor is not None:
+                poller.register(monitor, zmq.POLLIN)
+        if session["observation_ready"]:
+            poller.register(session["observations"], zmq.POLLIN)
+    for sock, _ in poller.poll(10 if sessions else None):
+        if sock is wake:
+            wake.recv()
+            # Clear before the next queue check. A concurrent submit either
+            # queued its work already or will send a new wake.
+            notified.clear()
 
 
 CHANNELS = {"command": ("commands", zmq.PUSH), "observation": ("observations", zmq.PULL)}
@@ -187,11 +225,6 @@ def parse_observation(packet):
     state.ParseFromString(packet)
     if state.protocol_version != PROTOCOL_VERSION:
         raise ValueError(f"Incompatible Sourccey protocol {state.protocol_version}; Studio requires protocol {PROTOCOL_VERSION} for matching shoulder and gripper coordinates. Use matching host/client releases.")
-    # An empty/unknown-only protobuf also decodes with version 0. It is not
-    # evidence of a robot observation, even if its transport handshake succeeds.
-    if not (any(state.HasField(field) for field in (
-            "left_arm_joints", "right_arm_joints", "base_position", "base_velocity")) or state.cameras):
-        raise ValueError("Invalid Sourccey observation: no robot state or camera fields.")
     joints = {}
     for arm in ("left", "right"):
         field = arm + "_arm_joints"
@@ -215,14 +248,26 @@ def parse_observation(packet):
                 telemetry = candidate
         except (ValueError, RecursionError):
             pass
-    frames = {camera.name[:80]: bytes(camera.image_data) for camera in state.cameras[:16]
-              if telemetry.get("cameras", {}).get(camera.name, {}).get("healthy", True)
-              and 4 <= len(camera.image_data) <= MAX_CAMERA_BYTES
-              and camera.image_data.startswith(b"\xff\xd8") and camera.image_data.endswith(b"\xff\xd9")}
-    return state.protocol_version, {"state": joints, "cameras": [
-        {"name": camera.name[:80], "jpegBytes": len(camera.image_data),
-         "imageAvailable": camera.name[:80] in frames} for camera in state.cameras[:16]
-    ], "telemetry": telemetry, "packetBytes": len(packet), "interleavedVideo": state.interleaved_video}, frames
+    if not joints and not state.cameras:
+        # The observation host suppresses motor fields while disarmed. A
+        # camera-free robot can still send clocked telemetry. negotiate()
+        # verifies the entire profile and selected ID before publication.
+        caps = telemetry.get("capabilities")
+        clock = telemetry.get("host_time_ms")
+        if (not isinstance(caps, dict) or "connector" not in caps
+                or type(clock) is not int or not 0 < clock < 2**53):
+            raise ValueError("Invalid Sourccey observation: no robot state or camera fields.")
+    frames, cameras = {}, []
+    for camera in state.cameras[:16]:
+        # Each protobuf bytes property access can copy the entire JPEG.
+        name, image = camera.name[:80], camera.image_data
+        if (telemetry.get("cameras", {}).get(camera.name, {}).get("healthy", True)
+                and 4 <= len(image) <= MAX_CAMERA_BYTES
+                and image.startswith(b"\xff\xd8") and image.endswith(b"\xff\xd9")):
+            frames[name] = image
+        cameras.append({"name": name, "jpegBytes": len(image), "imageAvailable": name in frames})
+    return state.protocol_version, {"state": joints, "cameras": cameras,
+        "telemetry": telemetry, "packetBytes": len(packet), "interleavedVideo": state.interleaved_video}, frames
 
 
 def merge_video(session, observation, frames, now):
@@ -386,6 +431,10 @@ try:
                             raise ValueError("Disconnect and verify the robot again.")
                         try:
                             negotiate(session, observation["telemetry"])
+                            if "profile" in session and not observation["state"]:
+                                # Neither a camera nor a heartbeat is motor feedback.
+                                observation["telemetry"]["capabilities"].update(
+                                    command_expiry=False, base_ready=False, lift_ready=False, arms={})
                         except ValueError:
                             # Never release into a different device or resume this link.
                             session.pop("motion", None)
@@ -448,10 +497,10 @@ try:
                     if time.monotonic() - session.get("last_diagnostic", 0) > 10:
                         print(json.dumps({"code": "observation_error", "ipAddress": ip, "detail": str(error)[:300]}), file=sys.stderr, flush=True)
                         session["last_diagnostic"] = time.monotonic()
-        wake.clear()
-        if requests.empty():
-            wake.wait(.01)
+        if running:
+            wait_for_work()
 finally:
     for ip in list(sessions):
         close_session(ip)
+    wake.close(linger=0)
     context.term()

@@ -93,13 +93,23 @@ pub struct LanRobotDiscoveryService;
 
 impl LanRobotDiscoveryService {
     pub async fn discover_lan_robots() -> Result<LanRobotDiscoveryResult, String> {
+        Self::discover_with_progress(|_| {}).await
+    }
+
+    pub(crate) async fn discover_with_progress(
+        progress: impl FnMut(Vec<DiscoveredLanRobotHost>) + Send + 'static,
+    ) -> Result<LanRobotDiscoveryResult, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            Self::scan(progress)
+        }).await.map_err(|error| format!("Robot discovery task failed: {}", error))?
+    }
+
+    fn scan(progress: impl FnMut(Vec<DiscoveredLanRobotHost>)) -> Result<LanRobotDiscoveryResult, String> {
         let local_ip = resolve_private_ipv4().ok_or_else(|| {
             "Unable to detect a private LAN address on this desktop. Connect to the same network as the robot and try again.".to_string()
         })?;
         let subnet = subnet_label(local_ip);
-        let hosts = tauri::async_runtime::spawn_blocking(move || broadcast_discover(local_ip))
-            .await
-            .map_err(|error| format!("Robot discovery task failed: {}", error))??;
+        let hosts = broadcast_discover(get_broadcast_targets(local_ip), DISCOVERY_PORT, progress)?;
         let message = if hosts.is_empty() {
             Some(
                 "No robots replied to the Sourccey LAN discovery broadcast. Make sure the robot is powered on, on the same network, and running the discovery service."
@@ -118,7 +128,11 @@ impl LanRobotDiscoveryService {
     }
 }
 
-fn broadcast_discover(local_ip: Ipv4Addr) -> Result<Vec<DiscoveredLanRobotHost>, String> {
+fn broadcast_discover(
+    broadcast_targets: Vec<IpAddr>,
+    port: u16,
+    mut progress: impl FnMut(Vec<DiscoveredLanRobotHost>),
+) -> Result<Vec<DiscoveredLanRobotHost>, String> {
     let socket = UdpSocket::bind(("0.0.0.0", 0))
         .map_err(|e| format!("Failed to bind discovery client socket: {}", e))?;
     socket
@@ -128,7 +142,6 @@ fn broadcast_discover(local_ip: Ipv4Addr) -> Result<Vec<DiscoveredLanRobotHost>,
         .set_read_timeout(Some(Duration::from_millis(DISCOVERY_READ_TIMEOUT_MS)))
         .map_err(|e| format!("Failed to set discovery timeout: {}", e))?;
 
-    let broadcast_targets = get_broadcast_targets(local_ip);
     let mut send_attempts = 0usize;
     let mut last_send_at = Instant::now() - Duration::from_millis(DISCOVERY_SEND_INTERVAL_MS);
     let deadline = Instant::now() + Duration::from_millis(DISCOVERY_TIMEOUT_MS);
@@ -140,7 +153,7 @@ fn broadcast_discover(local_ip: Ipv4Addr) -> Result<Vec<DiscoveredLanRobotHost>,
             && last_send_at.elapsed() >= Duration::from_millis(DISCOVERY_SEND_INTERVAL_MS)
         {
             for target in &broadcast_targets {
-                let _ = socket.send_to(DISCOVERY_MAGIC.as_bytes(), (*target, DISCOVERY_PORT));
+                let _ = socket.send_to(DISCOVERY_MAGIC.as_bytes(), (*target, port));
             }
             send_attempts += 1;
             last_send_at = Instant::now();
@@ -160,6 +173,11 @@ fn broadcast_discover(local_ip: Ipv4Addr) -> Result<Vec<DiscoveredLanRobotHost>,
                 if let Some(entry) = parse_discovery_response(&payload, src.ip()) {
                     if found.insert(entry.ip_address.clone(), entry).is_none() {
                         last_new_host = Some(Instant::now());
+                        // Bound intermediate work in crowded networks. The final
+                        // sorted snapshot still contains every valid responder.
+                        if found.len() <= 32 {
+                            progress(found.values().cloned().collect());
+                        }
                     }
                 }
             }
@@ -336,6 +354,58 @@ fn subnet_label(ip: Ipv4Addr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Both timestamps come from the same scan: the legacy return point
+    // and the new first-candidate callback. Never broadcast to a real LAN.
+    fn loopback_discovery() -> (Duration, Duration) {
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let addr = peer.local_addr().unwrap();
+        let responder = std::thread::spawn(move || {
+            let mut buf = [0; 64];
+            for n in 0..DISCOVERY_MAX_SEND_ATTEMPTS {
+                let (len, sender) = peer.recv_from(&mut buf).unwrap();
+                assert_eq!(&buf[..len], DISCOVERY_MAGIC.as_bytes());
+                if n == 0 {
+                    peer.send_to(b"malformed", sender).unwrap();
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                peer.send_to(br#"{"discovery_magic":"SOURCCEY_DISCOVER_V1","robot_type":"sourccey","id":"fixture"}"#, sender).unwrap();
+            }
+        });
+        let start = Instant::now();
+        let mut first = None;
+        let result = broadcast_discover(vec![addr.ip()], addr.port(), |hosts| {
+            assert!(first.is_none(), "duplicate response");
+            assert_eq!(hosts[0].device_id.as_deref(), Some("fixture"));
+            first = Some(start.elapsed());
+        }).unwrap();
+        let complete = start.elapsed();
+        responder.join().unwrap();
+        assert_eq!(result.len(), 1);
+        (first.unwrap(), complete)
+    }
+
+    #[test]
+    fn discovery_publishes_before_retry_window_closes() {
+        let (first, complete) = loopback_discovery();
+        assert!(first < complete);
+        assert!(complete >= Duration::from_millis(600));
+    }
+
+    #[test]
+    #[ignore = "manual discovery benchmark, 100 loopback scans"]
+    fn benchmark_first_candidate() {
+        let (mut first, mut complete): (Vec<_>, Vec<_>) =
+            (0..100).map(|_| loopback_discovery()).unzip();
+        first.sort_unstable();
+        complete.sort_unstable();
+        for index in [94, 98] {
+            println!("p{} first={:?} complete={:?} speedup={:.1}x", index+1,
+                first[index], complete[index],
+                complete[index].as_secs_f64()/first[index].as_secs_f64());
+        }
+    }
 
     #[test]
     fn detects_private_ranges() {

@@ -682,6 +682,16 @@ async fn dispatch(a: &Access, name: &str, args: &Value, native_token: Option<&st
         _ => unreachable!(),
     }
 }
+// WebSocket discovery streams LAN replies separately. Poll paired bridges
+// in parallel without recursively starting a second native scan.
+pub(super) async fn refresh_paired_bridges(token: &str) {
+    if let Ok(a) = access(token) {
+        if a.admin {
+            let _ = run_tool(&a, "discover_robots", &json!({})).await;
+        }
+    }
+}
+
 pub async fn browser_tool(token: &str, name: &str, args: &Value) -> Value {
     match access(token) {
         Ok(a) if a.admin => match run_tool_with_transport(&a, name, args, Some(token)).await {

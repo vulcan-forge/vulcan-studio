@@ -461,7 +461,9 @@ export function useRobotWorkspace(defaultAI?: AISelection) {
     const requestId = uid();
     connectingRequest.current = {id:requestId, robot:robot.id};
     setConnecting(robot.id);
-    if (!transmit({ type: "connect", robotId: robot.id, requestId })) {
+    const {bridgeId, ipAddress, commandPort, observationPort} = robot;
+    const endpoint = bridgeId === "desktop-lan" ? {bridgeId, ipAddress, commandPort, observationPort} : undefined;
+    if (!transmit({ type: "connect", robotId: robot.id, requestId, endpoint })) {
       connectingRequest.current = null;
       setConnecting(null);
       return;

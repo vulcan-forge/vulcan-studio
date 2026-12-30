@@ -197,10 +197,11 @@ pub fn tools() -> Vec<Value> {
     }).collect()
 }
 
+static DEFINITIONS: std::sync::LazyLock<execution::ToolIndex> =
+    std::sync::LazyLock::new(|| execution::index_tools(tools()));
+
 pub async fn tool(robot: &Value, name: &str, args: &Value) -> Result<Value> {
-    let definition = tools()
-        .into_iter()
-        .find(|t| t["name"] == name)
+    let definition = DEFINITIONS.get(name)
         .ok_or("Unknown teleoperator tool.")?;
     execution::validate_schema(&definition["inputSchema"], args)?;
     let (id, ip) = execution::target(robot)?;

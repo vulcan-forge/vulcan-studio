@@ -141,18 +141,17 @@ pub fn tools() -> Vec<Value> {
     schema("desktop_update","Check or download a signed desktop update, or explicitly install and restart. Install requires a verified download and no active robot operations; it closes this app session. Polling downloads is reflected in the Updates panel.",json!({"action":{"type":"string","enum":["check","download","install"]}}),&["action"],false),
 ]
 }
+static DEFINITIONS: std::sync::LazyLock<super::execution::ToolIndex> =
+    std::sync::LazyLock::new(|| super::execution::index_tools(tools()));
+
 pub fn is_tool(name: &str) -> bool {
-    tools().iter().any(|t| t["name"] == name)
+    DEFINITIONS.contains_key(name)
 }
 pub fn is_read(name: &str) -> bool {
-    tools()
-        .iter()
-        .any(|t| t["name"] == name && t["annotations"]["readOnlyHint"] == true)
+    DEFINITIONS.get(name).is_some_and(|t| t["annotations"]["readOnlyHint"] == true)
 }
 pub async fn execute(name: &str, args: &Value) -> Result<Value, String> {
-    let definition = tools()
-        .into_iter()
-        .find(|t| t["name"] == name)
+    let definition = DEFINITIONS.get(name)
         .ok_or("Unknown application tool")?;
     super::execution::validate_schema(&definition["inputSchema"], args)?;
     let app = super::execution::app()?;

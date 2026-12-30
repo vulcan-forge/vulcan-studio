@@ -107,6 +107,26 @@ fn matching_robot<'a>(previous: Option<&Value>, current: &'a Value, id: &str) ->
         .then_some(robot)
 }
 
+// Keep the first visible rows still while slower responders arrive.
+// Endpoints are always taken from the new registry snapshot.
+fn order_discovery(previous: &Value, next: &mut Value) {
+    let (Some(previous), Some(rows)) = (previous.as_array(), next.as_array_mut()) else { return };
+    let order: std::collections::HashMap<_, _> = previous.iter().enumerate()
+        .filter_map(|(pos, r)| r["id"].as_str().map(|id| (id, pos)))
+        .collect();
+    rows.sort_by_key(|r| r["id"].as_str().and_then(|id| order.get(id)).copied().unwrap_or(usize::MAX));
+}
+
+fn selected_endpoint(row: &Value, request: &Value) -> bool {
+    // The client can reject a stale row, but cannot choose an address.
+    request.get("endpoint").is_none_or(|selected| {
+        ["bridgeId", "ipAddress", "commandPort", "observationPort"]
+            .iter().all(|key| selected[*key] == row[*key])
+    })
+}
+
+type LanUpdates = tokio::sync::watch::Receiver<Option<Vec<DiscoveredLanRobotHost>>>;
+
 async fn session_loop(mut socket: WebSocket, token: String, connected: &mut HashSet<String>) {
     let demo = simulator_enabled() && !registry::browser_allowed(&token);
     let connection_mode = if demo { "simulator" } else { "bridge" };
@@ -118,10 +138,29 @@ async fn session_loop(mut socket: WebSocket, token: String, connected: &mut Hash
         }
     };
     let mut discovered = json!([]);
+    let mut scan: Option<LanUpdates> = None;
+    let mut scan_reported = false;
     let mut stopped = HashSet::<String>::new();
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     loop {
         tokio::select! {
+            update = async { scan.as_mut().unwrap().changed().await }, if scan.is_some() => {
+                let complete = update.is_err();
+                if complete {
+                    scan = None;
+                } else {
+                    let hosts = scan.as_mut().unwrap().borrow_and_update().clone().unwrap_or_default();
+                    registry::update_desktop_lan(&token, lan_rows(hosts));
+                }
+                let mut next = visible_robots();
+                if scan_reported { order_discovery(&discovered, &mut next); }
+                // A quiet LAN must not prematurely finish a pending bridge search.
+                if !complete && next.as_array().is_some_and(Vec::is_empty) { continue; }
+                if next == discovered && scan_reported { continue; }
+                discovered = next;
+                scan_reported = true;
+                if !send(&mut socket, json!({"type":"discovered","robots":discovered,"mode":connection_mode})).await { return; }
+            }
             _ = tick.tick() => {
                 for robot in visible_robots().as_array().unwrap() {
                     if connected.contains(robot["id"].as_str().unwrap()) && !send(&mut socket, json!({"type":"telemetry","robot":robot,"status": if stopped.contains(robot["id"].as_str().unwrap()) {"stopped"} else {"ready"}})).await { return; }
@@ -140,14 +179,20 @@ async fn session_loop(mut socket: WebSocket, token: String, connected: &mut Hash
 
                 let reply = match kind {
                     "discover" => {
-                        if !demo {
-                            let _ = registry::browser_tool(&token,"discover_robots",&json!({})).await;
+                        if !demo && registry::browser_allowed(&token) {
+                            if scan.is_none() {
+                                scan_reported = false;
+                                scan = Some(start_discovery(token.clone()));
+                                continue;
+                            }
+                            if !scan_reported { continue; }
                         }
                         discovered = visible_robots();
                         json!({"type":"discovered","robots":discovered,"mode":connection_mode})
                     },
                     "connect" => {
-                        let previous = unique_robot(&discovered, id);
+                        let previous = unique_robot(&discovered, id)
+                            .filter(|row| selected_endpoint(row, &data));
                         let mut current = visible_robots();
                         // Discovery entries expire after 20 seconds. Refresh a stale LAN
                         // selection once and never silently retarget an old Connect button.
@@ -210,6 +255,18 @@ mod tests {
         changed["ipAddress"] = json!("192.168.1.3");
         assert!(matching_robot(Some(&row), &json!([changed]), "a").is_none());
     }
+    #[test]
+    fn late_responses_preserve_rows_but_never_retarget_clicks() {
+        let old = json!({"id":"first","bridgeId":"desktop-lan","ipAddress":"192.168.1.10"});
+        let click = json!({"endpoint": old});
+        assert!(selected_endpoint(&old, &click));
+        let mut next = json!([{"id":"late"},{"id":"first","bridgeId":"desktop-lan","ipAddress":"192.168.1.11"}]);
+        order_discovery(&json!([old]), &mut next);
+        assert_eq!(next[0]["id"], "first");
+        assert_eq!(next[1]["id"], "late");
+        assert!(!selected_endpoint(&next[0], &click));
+    }
+
     #[test]
     fn demo_devices_require_explicit_opt_in() {
         assert_eq!(robot_catalog(false), json!([]));
@@ -418,30 +475,52 @@ fn request_route(
     Ok(route)
 }
 
-async fn scan_lan(token: &str) -> Result<(), String> {
-    use crate::modules::robot::services::discovery_service::LanRobotDiscoveryService;
-    // Startup of the transport overlaps discovery. No sockets or device commands.
-    if let Ok(app) = execution::app() {
-        tauri::async_runtime::spawn(async move { robot_io::prepare(&app).await });
-    }
-    match LanRobotDiscoveryService::discover_lan_robots().await {
-        Ok(result) => {
-            let robots: Vec<Value> = result.hosts.into_iter().map(|host| {
+use crate::modules::robot::services::discovery_service::{DiscoveredLanRobotHost, LanRobotDiscoveryService};
+
+fn lan_rows(hosts: Vec<DiscoveredLanRobotHost>) -> Vec<Value> {
+    hosts.into_iter().map(|host| {
                 json!({"id":host.device_id.unwrap_or_else(||format!("lan-{}",host.ip_address.replace('.',"-"))),
                     "name":host.nickname.or(host.robot_name).unwrap_or_else(||host.ip_address.clone()),
                     "model":host.robot_type.unwrap_or_else(||"Sourccey".into()),
                     "battery":null,"latency":null,"temperature":host.thermal_data.and_then(|t| t.temperature_celsius),
                     "signal":null,"readOnly":false,"bridgeId":"desktop-lan",
                     "ipAddress":host.ip_address,"kioskVersion":host.kiosk_version,"hostRunning":host.host_running,"commandPort":host.command_port,"observationPort":host.observation_port})
-            }).collect();
-            registry::update_desktop_lan(token, robots);
-            Ok(())
-        }
-        Err(error) => {
-            registry::update_desktop_lan(token, vec![]);
-            Err(error)
-        }
+            }).collect()
+}
+
+fn prepare_transport() {
+    if let Ok(app) = execution::app() {
+        tauri::async_runtime::spawn(async move { robot_io::prepare(&app).await });
     }
+}
+
+// The socket consumes cumulative lists. A slow reader needs only the newest
+// snapshot. No worker can update the registry after its socket goes away.
+fn start_discovery(token: String) -> LanUpdates {
+    let (tx, rx) = tokio::sync::watch::channel(None);
+    prepare_transport();
+    tokio::spawn(async move {
+        let partial = tx.clone();
+        let local = async {
+            let hosts = LanRobotDiscoveryService::discover_with_progress(move |hosts| {
+                let _ = partial.send(Some(hosts));
+            }).await.map(|scan| scan.hosts).unwrap_or_default();
+            let _ = tx.send(Some(hosts));
+        };
+        tokio::select! {
+            _ = tx.closed() => {}
+            _ = async { tokio::join!(local, registry::refresh_paired_bridges(&token)); } => {}
+        }
+    });
+    rx
+}
+
+async fn scan_lan(token: &str) -> Result<(), String> {
+    prepare_transport();
+    let result = LanRobotDiscoveryService::discover_lan_robots().await;
+    let rows = result.as_ref().map(|scan| lan_rows(scan.hosts.clone())).unwrap_or_default();
+    registry::update_desktop_lan(token, rows);
+    result.map(|_| ())
 }
 
 #[cfg(test)]
