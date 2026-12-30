@@ -1,5 +1,7 @@
 # Vulcan Studio
 
+Studio and the [SDK](packages/sdk) are [MIT licensed](LICENSE). See [branding and assets](BRANDING.md) for logo, model and hosted service boundaries.
+
 **One desktop workspace for your AI agents and robots.**
 
 Pick an agent, select a robot, and ask what it sees. Check the live camera
@@ -14,8 +16,14 @@ agents, chat, and controls.
 
 ## What you can do
 
+- **Try Sourccey without hardware.** Choose **Try Sourccey simulator** before
+  connecting a robot. Drive through the house and park on the orange circle in the bedroom.
 - **Bring your agent.** Connect Codex, Claude Code, Grok Build, Antigravity,
   or a local model. Codex and Claude Code can read sensors directly.
+- **Control remotely.** Choose **Control remotely** to open Vulcan App.
+  Sign in and pair in that browser before leaving the robot. Use **Find paired
+  robots**, **Connect**, then **Enable** for manual control when ready.
+  The hosted app is optional. Local discovery and simulation work without it.
 - **Inspect a robot.** Discover it on your network, open its cameras, and
   compare live readings with recent logs.
 - **Review actions.** Check the selected robot and proposed movement beside
@@ -25,6 +33,25 @@ agents, chat, and controls.
 
 Studio runs on Windows, macOS, and Linux. You can explore the workspace
 without a robot or a Vulcan account.
+
+## Practice without hardware
+
+The `/simulator/` page works in the static Studio build and in the browser.
+Hold the on-screen buttons, WASD or arrows to drive. Z/X turn, Q/E raise and
+lower the lift, and Space stops. Go through the kitchen or the office to reach the bedroom.
+Each teal threshold is an open doorway. Use Home for the full layout, Follow
+for a closer view, Eyes for the onboard camera and Map for positioning. The map
+also works without WebGL. Reset restores the starting pose. No account, AI,
+robot connection, or optional package is required.
+
+The preview uses approximate planar motion, body clearance and a virtual
+front camera. It does not model forces, arm contact or hardware timing.
+`src/app/simulator/` is self-contained. Keep its files and
+`public/sourccey-v11.glb` together when porting the preview. The GLB contains
+reduced V1.1 visuals in their original joint hierarchy. To regenerate it,
+run `python scripts/build/simulator_model.py path/to/V1.1/robot/urdf/Sourccey.urdf`
+with NumPy, SciPy and fast-simplification installed. The normal build uses the
+committed asset. Run `bun test tests/frontend/simulator.test.ts` for motion checks.
 
 ## Set up with an agent
 

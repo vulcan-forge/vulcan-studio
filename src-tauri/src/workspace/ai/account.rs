@@ -164,7 +164,7 @@ pub(in crate::workspace) async fn claim(id: &str) -> Result<(), String> {
         .map_err(|(_, e)| {
             e.0["error"]
                 .as_str()
-                .unwrap_or("Could not verify your Vulcan subscription.")
+                .unwrap_or("Could not verify your Vulcan account.")
                 .to_owned()
         })
 }

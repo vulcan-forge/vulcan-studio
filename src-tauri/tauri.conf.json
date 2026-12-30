@@ -47,6 +47,8 @@
             "icons/icon.ico"
         ],
         "resources": {
+            "../LICENSE": "LICENSE.txt",
+            "../BRANDING.md": "BRANDING.md",
             "resources/uv/README.txt": "resources/uv/README.txt",
             "../scripts/vr_recording/__init__.py": "scripts/vr_recording/__init__.py",
             "../scripts/vr_recording/naming.py": "scripts/vr_recording/naming.py",

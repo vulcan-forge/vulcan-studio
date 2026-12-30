@@ -3754,6 +3754,14 @@ dialog.ai-dialog.model-dialog[open] {display:flex;flex-direction:column}
 .arm-pair button:disabled { opacity:.38; }
 
 /* The same discovery card on an empty workspace and above a chat. */
+.workspace .try-simulator {
+  display:flex;align-items:center;gap:12px;text-align:left;width:100%;margin-top:14px;padding:12px 14px;
+  border:1px solid #ffffff21;border-radius:12px;background:var(--raised);color:var(--text);font-size:14px;
+}
+.workspace .try-simulator span {flex:1}
+.workspace .try-simulator small {display:block;font-size:12px;color:var(--secondary);margin-top:3px}
+.workspace .try-simulator svg:first-child {color:var(--orange-soft)}
+.workspace .try-simulator:hover,.workspace .try-simulator:focus-visible {border-color:var(--orange)}
 .workspace .connect-stage .connect-box.welcome {
   position:relative; text-align:center; margin:0; width:min(100%,390px);
   padding:clamp(18px,4vw,24px); border:1px solid #ffffff15; border-radius:18px;

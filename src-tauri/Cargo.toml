@@ -2,7 +2,8 @@
 name = "VulcanStudio"
 version = "0.1.4"
 description = "Vulcan Studio Desktop Application"
-authors = ["you"]
+license = "MIT"
+authors = ["Vulcan Robotics, Inc."]
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

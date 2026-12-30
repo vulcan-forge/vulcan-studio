@@ -26,7 +26,7 @@ where
     if turn["tools"] != true {
         return Err(fail(
             StatusCode::PAYMENT_REQUIRED,
-            "A Vulcan subscription is required after 50 robot tasks.",
+            "The hosted robot task limit has been reached.",
         ));
     }
     let result = operation.await;
@@ -331,7 +331,7 @@ async fn turn(
         )
         .await?;
         if r["tools"] != true {
-            return Err(fail(StatusCode::PAYMENT_REQUIRED,"All 50 free robot tasks are in use or complete. Subscribe to Vulcan or turn tools off for chat."));
+            return Err(fail(StatusCode::PAYMENT_REQUIRED,"Robot task limit reached. Turn tools off to continue chatting."));
         }
         Some(r["id"].clone())
     } else {

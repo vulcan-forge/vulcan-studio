@@ -359,9 +359,7 @@ export function AIConnections({
                         <>
                             <section>
                                 <span>
-                                    {status.paid
-                                        ? 'Vulcan Plus · ' + status.recent + ' tasks in 30 days'
-                                        : status.remaining + ' of 50 free robot tasks left'}
+                                    Account linked
                                 </span>
                                 <button disabled={locked} onClick={() => void link('logout')}>
                                     Sign out
@@ -382,9 +380,9 @@ export function AIConnections({
                                 Allow web and phone requests
                             </label>
                             <p>Review each request here before it runs. The conversation and reply pass through Vulcan.</p>
-                            <button onClick={() => void openUrl(site + '/account/subscriptions')}>
-                                {status.paid ? 'Manage subscription' : 'Upgrade to Plus'}
-                            </button>
+                            {status.paid && <button onClick={() => void openUrl(site + '/account/subscriptions')}>
+                                Manage billing
+                            </button>}
                         </>
                     ) : (
                         <>

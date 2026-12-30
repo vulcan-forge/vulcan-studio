@@ -1,4 +1,6 @@
 "use client";
+import Link from "next/link";
+import { Box as SimulatorIcon } from "lucide-react";
 import {spokenBattery,batterySpeech,voiceTelemetry,robotAnswer} from "./agent-devices";
 import {movementPrompt} from "../lib/voice-drive";
 import {voiceIntent} from "../lib/voice-intent";
@@ -18,7 +20,8 @@ import { AgentLogo } from "./agent-logo";
 import { CircleUserRound, PanelRight, PanelRightClose } from "lucide-react";
 import { robotCommand } from "./robot-sections";
 import { BackButton } from "./back-button";
-import { workspaceFetch } from "../lib/transport";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { desktopInfo, workspaceFetch } from "../lib/transport";
 import { AIConnections } from "@/workspace/components/ai-connections";
 import {
   Activity,
@@ -727,6 +730,31 @@ export function Workspace() {
                         </>
                       )}
                     </button>
+                  )}
+                  {!w.connected.length && !w.connecting && !w.selected && !ai.pending && (
+                    <>
+                    <button className="try-simulator" onClick={async () => {
+                      try {
+                        const native = isTauri();
+                        const staging = native ? (await desktopInfo()).staging :
+                          process.env.NEXT_PUBLIC_VULCAN_SITE === "https://staging.vulcanrobotics.ai";
+                        const url = staging ? "https://app.staging.vulcanrobotics.ai/remote" : "https://app.vulcanrobotics.ai/remote";
+                        if (native) await openUrl(url);
+                        else window.open(url, "_blank", "noopener,noreferrer");
+                      } catch {
+                        w.setError("Could not open Vulcan App. Open Remote control in your browser.");
+                      }
+                    }}>
+                      <Wifi size={18} />
+                      <span>Control remotely<small>Open Vulcan App in your browser</small></span>
+                      <ArrowRight size={16} />
+                    </button>
+                    <Link className="try-simulator" href="/simulator" prefetch={false}>
+                      <SimulatorIcon size={18} />
+                      <span>Try Sourccey simulator<small>No robot or account needed</small></span>
+                      <ArrowRight size={16} />
+                    </Link>
+                    </>
                   )}
                 </section>
               </div>
