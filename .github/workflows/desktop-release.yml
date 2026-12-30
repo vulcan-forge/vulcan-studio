@@ -70,6 +70,7 @@ jobs:
         run: |
           bun x playwright-core install --with-deps chromium
           bun run test:workspace-ui
+          bun run test:agent-ui
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-frontend

@@ -628,10 +628,11 @@ try {
   await robot.getByRole('button',{name:'Expand LiDAR'}).click();
   await page.getByRole('dialog',{name:'LiDAR detail'}).getByRole('button',{name:'1 m',exact:true}).click();
   const scan=page.getByRole('dialog',{name:'LiDAR detail'});
-  const orange=scan.locator('circle[fill="#ffac65"]');
-  assert.equal(await orange.count(),3,"preserve real obstacles in front and on both sides");
+  const orange=scan.locator('path[stroke="#ffac65"]');
+  const nearCount=()=>orange.evaluate(path=>(path.getAttribute("d").match(/M/g)??[]).length);
+  assert.equal(await nearCount(),3,"preserve real obstacles in front and on both sides");
   await scan.getByRole('button',{name:'Raw scan'}).click();
-  assert.equal(await orange.count(),59);
+  assert.equal(await nearCount(),59);
   await scan.getByRole('button',{name:'Raw scan'}).click();
   await page.getByRole('button',{name:'Close LiDAR'}).click();
   await robot.getByLabel('LiDAR observation').getByRole('img',{name:/1 metre radius/}).waitFor();
@@ -1010,7 +1011,7 @@ try {
   await robot.locator('.harness-marker-point').getByText('1. Suggested target',{exact:true}).waitFor();
   await page.evaluate(()=>window.__workspaceTest.visuals[0].markers.push({kind:'box',label:'Model suggestion',x:0.1,y:0.2,width:0.3,height:0.4}));
   await robot.locator('.harness-marker-box').getByText('2. Model suggestion',{exact:true}).waitFor();
-  await page.screenshot({path:'/tmp/sourccey-harness-camera.png'});
+  await page.screenshot({path:join(tmpdir(),'sourccey-harness-camera.png')});
   await robot.getByRole('spinbutton',{name:'Map target X',exact:true}).fill('1');
   await robot.getByRole('spinbutton',{name:'Map target Y',exact:true}).fill('2');
   await robot.getByRole('button',{name:'Preview SLAM route',exact:true}).click();
@@ -1019,7 +1020,7 @@ try {
   const projected = await robot.locator('.harness-route polyline').getAttribute('points');
   const [start,end] = projected.split(' ').map(p=>p.split(',').map(Number));
   assert(Math.abs(Math.abs((end[1]-start[1])/(end[0]-start[0]))-2)<.001,'Map X/Y use the same scale');
-  await page.screenshot({path:'/tmp/sourccey-harness-route.png'});
+  await page.screenshot({path:join(tmpdir(),'sourccey-harness-route.png')});
   assert.equal(await movementCalls(),beforeHelpers,'Harness previews do not dispatch motion');
   await robot.getByRole('button',{name:'Clear previews',exact:true}).click();
   await page.waitForFunction(()=>document.querySelectorAll('.harness-visual').length===0);

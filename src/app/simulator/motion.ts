@@ -24,7 +24,9 @@ export const doorways = [
 ];
 function solidSpans(from: number, to: number, doors: number[]) {
   const edges = [from, ...doors.flatMap((d) => [d - opening / 2, d + opening / 2]), to];
-  return edges.flatMap((a, i) => (i % 2 ? [] : [{ mid: (a + edges[i + 1]!) / 2, length: edges[i + 1]! - a }]));
+  return edges.flatMap((a, i) =>
+    i % 2 ? [] : [{ mid: (a + edges[i + 1]!) / 2, length: edges[i + 1]! - a }],
+  );
 }
 export const partitions = [
   ...solidSpans(bounds.south, bounds.north, vertical).map(({ mid, length }) => ({
@@ -75,8 +77,8 @@ export type Pose = ReturnType<typeof startPose>;
 export const distance = (p: Pose) => Math.hypot(p.x - pad.x, p.y - pad.y);
 export const parked = (p: Pose) => distance(p) <= pad.radius - 0.24;
 
-function clear(x: number, y: number) {
-  const radius = 0.27;
+export const bodyRadius = 0.27;
+export function clear(x: number, y: number, radius = bodyRadius) {
   if (
     x < bounds.west + radius ||
     x > bounds.east - radius ||
@@ -84,15 +86,16 @@ function clear(x: number, y: number) {
     y > bounds.north - radius
   )
     return false;
-  return !obstacles.some(
-    (b) =>
-      Math.hypot(Math.max(0, Math.abs(x - b.x) - b.width / 2), Math.max(0, Math.abs(y - b.y) - b.depth / 2)) <
-      radius,
-  );
+  for (const b of obstacles) {
+    const dx = Math.max(0, Math.abs(x - b.x) - b.width / 2);
+    const dy = Math.max(0, Math.abs(y - b.y) - b.depth / 2);
+    if (dx * dx + dy * dy < radius * radius) return false;
+  }
+  return true;
 }
 
 // A capped timestep prevents sudden jumps on resume. Slide along walls when possible.
-export function step(p: Pose, held: ReadonlySet<Key>, seconds: number) {
+export function step(p: Pose, held: ReadonlySet<Key>, seconds: number, free = clear) {
   const dt = Math.min(seconds, 0.05);
   const axis = (a: Key, b: Key) => Number(held.has(a)) - Number(held.has(b));
   p.yaw += axis("z", "x") * dt * 1.65;
@@ -106,8 +109,8 @@ export function step(p: Pose, held: ReadonlySet<Key>, seconds: number) {
   const dy = delta * (forward * sin + left * cos);
   const beforeX = p.x,
     beforeY = p.y;
-  if (clear(p.x + dx, p.y)) p.x += dx;
-  if (clear(p.x, p.y + dy)) p.y += dy;
+  if (free(p.x + dx, p.y)) p.x += dx;
+  if (free(p.x, p.y + dy)) p.y += dy;
   p.blocked = (Math.abs(dx) > 1e-9 && beforeX === p.x) || (Math.abs(dy) > 1e-9 && beforeY === p.y);
   p.spin += ((p.x - beforeX) * cos + (p.y - beforeY) * sin) / 0.0485;
 }

@@ -896,6 +896,9 @@ mod tests {
                             continue;
                         }
                     };
+                    // Windows can inherit nonblocking mode from the listener.
+                    // Wait for the request before trying to parse its path.
+                    socket.set_nonblocking(false).unwrap();
                     socket
                         .set_read_timeout(Some(Duration::from_secs(2)))
                         .unwrap();
@@ -906,6 +909,9 @@ mod tests {
                         if bytes.ends_with(b"\r\n\r\n") {
                             break;
                         }
+                    }
+                    if !bytes.ends_with(b"\r\n\r\n") {
+                        continue;
                     }
                     let request = String::from_utf8_lossy(&bytes).to_string();
                     log.lock().unwrap().push(request.clone());

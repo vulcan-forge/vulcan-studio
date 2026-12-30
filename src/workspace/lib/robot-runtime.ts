@@ -1,4 +1,4 @@
-import { workspaceFetch } from "./transport";
+import { robotToolRequest } from "./transport";
 export type RobotEvent = { id: string; at: number; operation: string; status: string; detail: unknown };
 export type RobotConnection = {
   ipAddress: string; status: string; commandsEnabled: boolean; commandPort: number; observationPort: number;
@@ -12,9 +12,8 @@ export type RobotConnection = {
 };
 export type RobotSnapshot = { robotId: string; connection: RobotConnection | null; lerobotInstalled: boolean; executionTransport: boolean; activeOperation: string | null; actions: RobotEvent[]; events: RobotEvent[] };
 export async function robotTool<T = unknown>(robotId: string, name: string, args: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
-  const response = await workspaceFetch("/api/robots/tool", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, arguments: { ...args, robot_id: robotId } }), signal });
-  const data = await response.json();
-  if (!response.ok || data?.error) throw new Error(data?.error || "Robot operation failed.");
+  const { ok, data } = await robotToolRequest({ name, arguments: { ...args, robot_id: robotId } }, signal);
+  const error = (data as { error?: string } | null)?.error;
+  if (!ok || error) throw new Error(error || "Robot operation failed.");
   return data as T;
 }

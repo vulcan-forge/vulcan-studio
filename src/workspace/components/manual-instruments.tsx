@@ -10,13 +10,14 @@ export function useJointFeedback(positions: Record<string,number> | undefined, f
   const value = request && fresh ? positions?.[request.key] : undefined;
   const moved = request && value != null &&
     (value-request.start)*Math.sign(request.delta) >= Math.min(0.2,Math.abs(request.delta)/2);
+  // Discard completed and disconnected requests before rendering the note.
+  if (request && (moved || !fresh)) setRequest(undefined);
   useEffect(()=>{
     if (!request) return;
-    if (moved || !fresh) { setRequest(undefined); return; }
     const timer=setTimeout(()=>setExpired(true),1600);
     const clear=setTimeout(()=>setRequest(undefined),6500);
     return ()=>{clearTimeout(timer);clearTimeout(clear);};
-  },[request,moved,fresh]);
+  },[request]);
   function watch(side:string,joint:string,delta:number) {
     const key=side+"_"+joint+".pos";
     const start=positions?.[key];
@@ -162,28 +163,42 @@ export function lidarSummary(value:unknown, state?:Record<string,number>) {
 
 export function LidarView({value,fresh,zoom,leftPan,rightPan}:{value:unknown;fresh:boolean;zoom?:{range:number};leftPan?:number;rightPan?:number}) {
   const lidar=value as {healthy?:boolean;scan?:{points?:unknown[]}}|undefined;
-  const [range,setRange]=useState(2);
-  useEffect(()=>{ if (zoom) setRange(zoom.range); },[zoom]);
+  const [range,setRange]=useState(zoom?.range ?? 2);
+  const [lastZoom,rememberZoom]=useState(zoom);
+  if (zoom!==lastZoom) {
+    rememberZoom(zoom);
+    if (zoom) setRange(zoom.range);
+  }
   const dialog=useRef<HTMLDialogElement>(null);
   const [expanded,setExpanded]=useState(false);
   const raw=lidar?.scan?.points;
   const [showRaw,setRaw]=useState(false);
   const {rays,echoes,ahead}=scanGeometry(raw,leftPan,rightPan);
-  const points=showRaw?rays:rays.filter(p=>!echoes.has(p));
+  // Two round-capped paths replace up to 1,440 SVG elements per plot.
+  // Draw nearby returns last and keep distances at full precision for labels.
+  let farPath="", nearPath="", nearCount=0;
+  let nearest: (typeof rays)[number] | undefined;
+  for (const p of rays) {
+    if ((!showRaw && echoes.has(p)) || p.d>range) continue;
+    const dot="M"+(p.x*100/range).toFixed(2)+" "+(p.y*100/range).toFixed(2)+"h.01";
+    if (p.d<.5) {
+      nearPath+=dot;
+      nearCount++;
+      if (!nearest || p.d<nearest.d) nearest=p;
+    } else farPath+=dot;
+  }
   const status=!rays.length?"No scan":fresh && lidar?.healthy?"Live":"Last scan";
   // Forward readout always uses the original scan.
   const distance=Number.isFinite(ahead)?(ahead<1?Math.round(ahead*100)+" cm":ahead.toFixed(2)+" m"):"—";
-  const close=points.filter(p=>p.d<.5).sort((a,b)=>a.d-b.d);
-  const nearest=close[0];
-  const summary=nearest ? ", "+close.length+(close.length===1?" near return, closest ":" near returns, closest ")+Math.round(nearest.d*1000)+
+  const summary=nearest ? ", "+nearCount+(nearCount===1?" near return, closest ":" near returns, closest ")+Math.round(nearest.d*1000)+
     " mm at "+Math.round(((nearest.angle+630)%360-180)*10)/10+"° from forward"+
     (nearest.intensity!=null?", intensity "+nearest.intensity:"") : "";
   const plot=<svg viewBox="-110 -110 220 220" role="img" aria-label={`LiDAR, ${range} metre radius, robot forward at top${summary}`}>
     <path d="M0 0L-25.88 -96.59A100 100 0 0 1 25.88 -96.59Z" fill="#67d5cc10"/>
     <g className="robot-lidar-grid">{[25,50,75,100].map(r=><circle key={r} r={r}/>)}<path d="M-100 0H100M0-100V100"/></g>
     <text x="4" y="-92">0°</text><text x="4" y="48">{range/2} m</text>
-    {points.map(({x,y,d},i)=>d<=range && <circle key={i} cx={x*100/range} cy={y*100/range}
-      r={d<0.5?2.15:1.45} fill={d<0.5?"#ffac65":"#7de1db"}/>)}
+    <path d={farPath} fill="none" stroke="#7de1db" strokeWidth={2.9} strokeLinecap="round"/>
+    <path d={nearPath} fill="none" stroke="#ffac65" strokeWidth={4.3} strokeLinecap="round"/>
     <path d="M0-4L3 3H-3Z" fill="#fff"/>
   </svg>;
   return <article className="robot-lidar-view scan-tile" aria-label="LiDAR observation">

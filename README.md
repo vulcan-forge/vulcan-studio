@@ -18,6 +18,10 @@ agents, chat, and controls.
 
 - **Try Sourccey without hardware.** Choose **Try Sourccey simulator** before
   connecting a robot. Drive through the house and park on the orange circle in the bedroom.
+- **Coordinate robots.** Use **Missions** to assign and report tasks. In the
+  simulator, add up to four Sourcceys and send each to a different room.
+  [Control Studio from an agent](docs/studio-actions.md) or
+  [add a robot adapter](packages/sdk).
 - **Bring your agent.** Connect Codex, Claude Code, Grok Build, Antigravity,
   or a local model. Codex and Claude Code can read sensors directly.
 - **Control remotely.** Choose **Control remotely** to open Vulcan App.
@@ -41,13 +45,14 @@ Hold the on-screen buttons, WASD or arrows to drive. Z/X turn, Q/E raise and
 lower the lift, and Space stops. Go through the kitchen or the office to reach the bedroom.
 Each teal threshold is an open doorway. Use Home for the full layout, Follow
 for a closer view, Eyes for the onboard camera and Map for positioning. The map
-also works without WebGL. Reset restores the starting pose. No account, AI,
+also works without WebGL. Reset returns to one robot and clears simulator missions. No account, AI,
 robot connection, or optional package is required.
 
 The preview uses approximate planar motion, body clearance and a virtual
 front camera. It does not model forces, arm contact or hardware timing.
-`src/app/simulator/` is self-contained. Keep its files and
-`public/sourccey-v11.glb` together when porting the preview. The GLB contains
+The motion and routing code lives in `src/app/simulator/`. The simulator
+shares the [mission board and agent actions](docs/studio-actions.md) with
+Studio. Its robot model lives in `public/sourccey-v11.glb`. The GLB contains
 reduced V1.1 visuals in their original joint hierarchy. To regenerate it,
 run `python scripts/build/simulator_model.py path/to/V1.1/robot/urdf/Sourccey.urdf`
 with NumPy, SciPy and fast-simplification installed. The normal build uses the

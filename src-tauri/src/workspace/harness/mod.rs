@@ -7,7 +7,11 @@ pub const SYSTEM_PROMPT: &str = include_str!("system-prompt.txt");
 fn tool(name: &str, description: &str, properties: Value, required: &[&str], read: bool) -> Value {
     json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":read,"destructiveHint":false,"openWorldHint":false}})
 }
-pub fn tools() -> Vec<Value> {
+pub fn tools() -> &'static [Value] {
+    static SCHEMAS: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
+    SCHEMAS.get_or_init(definitions)
+}
+fn definitions() -> Vec<Value> {
     let robot = json!({"type":"string","minLength":1,"maxLength":200});
     let id = json!({"type":"string","minLength":1,"maxLength":100});
     vec![
@@ -21,8 +25,8 @@ pub fn tools() -> Vec<Value> {
         tool("clear_harness_visuals","Clear this robot's temporary camera snapshots, annotations and route previews from the current workspace.",json!({"robot_id":robot}),&["robot_id"],false),
     ]
 }
-static DEFINITIONS: std::sync::LazyLock<super::execution::ToolIndex> =
-    std::sync::LazyLock::new(|| super::execution::index_tools(tools()));
+static DEFINITIONS: std::sync::LazyLock<std::collections::HashMap<&str, &Value>> =
+    std::sync::LazyLock::new(|| super::execution::index_catalog(tools()));
 
 pub fn is_tool(name: &str) -> bool {
     DEFINITIONS.contains_key(name)
@@ -267,6 +271,7 @@ mod tests {
     }
     #[test]
     fn tool_contracts_are_unique_and_cannot_accept_endpoints_or_execution() {
+        assert!(std::ptr::eq(tools(), tools()));
         let mut names = std::collections::HashSet::new();
         for t in tools() {
             assert!(names.insert(t["name"].as_str().unwrap().to_owned()));
@@ -278,7 +283,7 @@ mod tests {
             .is_err());
         }
         let annotation = tools()
-            .into_iter()
+            .iter()
             .find(|t| t["name"] == "annotate_harness_camera")
             .unwrap();
         let mut args = json!({"robot_id":"r","visual_id":"v","markers":[{"kind":"point","label":"target","x":0.5,"y":0.5}]});

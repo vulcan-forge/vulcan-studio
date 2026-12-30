@@ -57,6 +57,7 @@ import { emit, listen } from "@tauri-apps/api/event";
 import Image from "next/image";
 import { useEffect, useRef, useState } from "react";
 import { useMobileNavigation } from "@/workspace/hooks/use-mobile-navigation";
+import { WorkspaceMissions } from "./workspace-missions";
 import { SimpleNavigation } from "./simple-navigation";
 import { Updates } from "./updates";
 import { WorkspaceSettings } from "./workspace-settings";
@@ -580,6 +581,7 @@ export function Workspace() {
         >
           <SimpleNavigation fleets={fleets.rows} onFleet={fleets.open} onNewFleet={fleets.create}
             agent={available?agentLabel:""}
+            missions={<WorkspaceMissions w={w} fleets={fleets} busy={ai.pending || w.pending || !!agentTools.panel}/>}
             history={<ChatHistory key={archiveOwner} w={w} owner={archiveOwner} busy={ai.pending || w.pending || !!agentTools.panel}/>}
             robots={w.connected.map(id => {
               const r=w.robots.find(r=>r.id===id);

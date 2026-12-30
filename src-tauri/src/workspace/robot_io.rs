@@ -26,6 +26,22 @@ fn worker() -> &'static Mutex<Option<Worker>> {
     WORKER.get_or_init(|| Mutex::new(None))
 }
 
+// A camera reply can contain a 1.4 MB base64 string. Transfer ownership
+// of the parsed data to the caller without copying it or a LiDAR tree.
+fn response_data(mut response: Value) -> Result<Value, String> {
+    if response["ok"] == true {
+        Ok(response
+            .get_mut("data")
+            .map(Value::take)
+            .unwrap_or(Value::Null))
+    } else {
+        Err(response["error"]
+            .as_str()
+            .unwrap_or("Robot operation failed")
+            .to_owned())
+    }
+}
+
 async fn spawn(app: &AppHandle) -> Result<Worker, String> {
     let app = app.clone();
     let (uv, script) = tauri::async_runtime::spawn_blocking(move || {
@@ -120,16 +136,9 @@ async fn spawn(app: &AppHandle) -> Result<Worker, String> {
             let Some(id) = response["id"].as_str() else {
                 continue;
             };
-            if let Some(reply) = replies.lock().await.remove(id) {
-                let result = if response["ok"] == true {
-                    Ok(response["data"].clone())
-                } else {
-                    Err(response["error"]
-                        .as_str()
-                        .unwrap_or("Robot operation failed")
-                        .to_owned())
-                };
-                let _ = reply.send(result);
+            let reply = replies.lock().await.remove(id);
+            if let Some(reply) = reply {
+                let _ = reply.send(response_data(response));
             }
         }
         for (_, reply) in replies.lock().await.drain() {
@@ -156,11 +165,12 @@ pub async fn request(app: &AppHandle, op: &str, args: Value) -> Result<Value, St
     let (input, pending) = {
         let mut guard = worker().lock().await;
         if let Some(current) = guard.as_mut() {
-            if current.reader.inner().is_finished() || current
-                .child
-                .try_wait()
-                .map_err(|e| e.to_string())?
-                .is_some()
+            if current.reader.inner().is_finished()
+                || current
+                    .child
+                    .try_wait()
+                    .map_err(|e| e.to_string())?
+                    .is_some()
             {
                 *guard = None;
             }
@@ -178,7 +188,9 @@ pub async fn request(app: &AppHandle, op: &str, args: Value) -> Result<Value, St
         (current.input.clone(), current.pending.clone())
     };
     let id = uuid::Uuid::new_v4().to_string();
-    let mut body = args.as_object().cloned().ok_or("Invalid robot request")?;
+    let Value::Object(mut body) = args else {
+        return Err("Invalid robot request".into());
+    };
     body.insert("id".into(), json!(id));
     body.insert("op".into(), json!(op));
     let (send, receive) = oneshot::channel();
@@ -202,5 +214,27 @@ pub async fn request(app: &AppHandle, op: &str, args: Value) -> Result<Value, St
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err("Robot transport stopped. Reconnect the robot.".into()),
         Err(_) => Err("Robot transport timed out. Reconnect and check the network.".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn response_transfers_frame_storage_and_preserves_reply_semantics() {
+        let reply = json!({"ok":true,"data":{"jpegBase64":"A".repeat(256 * 1024)}});
+        let frame = reply["data"]["jpegBase64"].as_str().unwrap().as_ptr();
+        let data = response_data(reply).unwrap();
+        assert_eq!(data["jpegBase64"].as_str().unwrap().as_ptr(), frame);
+        assert_eq!(response_data(json!({"ok":true})), Ok(Value::Null));
+        assert_eq!(
+            response_data(json!({"ok":false,"error":"disconnected"})),
+            Err("disconnected".to_owned())
+        );
+        assert_eq!(
+            response_data(json!({"data":"ignored"})),
+            Err("Robot operation failed".to_owned())
+        );
     }
 }

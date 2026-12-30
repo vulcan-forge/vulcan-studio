@@ -1,5 +1,7 @@
 # App tools, API and MCP
 
+See [Studio actions](studio-actions.md) for robot adapters, missions, fleets and simulator control.
+
 ## Connected Studio agents
 
 Connect an agent in **Agents**, select a robot and ask in chat. **Tools → Robot tools** defaults on for a connected robot and remembers your choice for the conversation. No MCP file, API key for Studio tools, or manual token setup is required. Provider authentication and usage limits apply. Desktop chat with its selected native LAN robot does not require a Vulcan account or spend Vulcan tasks. Remote and external clients keep their account and task checks. Desktop must approve each web or phone request.

@@ -16,6 +16,7 @@ type NavigationProps={
   onSelect:(id:string)=>void;
   onNewChat:()=>void;
   history:ReactNode;
+  missions?:ReactNode;
   onLLMs:()=>void;
   onFleet:(fleet:Fleet)=>void;
   onNewFleet:()=>void;
@@ -74,7 +75,7 @@ function FleetRow({fleet,robots,onFleet}:{fleet:Fleet;robots:RobotLink[];onFleet
   </div>;
 }
 
-export function SimpleNavigation({agent,robots,selected,fleets,onView,onSelect,onNewChat,history,
+export function SimpleNavigation({agent,robots,selected,fleets,onView,onSelect,onNewChat,history,missions,
   onLLMs,onFleet,onNewFleet,onRobots,onSettings}:NavigationProps){
   return <div className="simple-navigation">
     {robots.length>0&&<button className="side-new-chat" onClick={onNewChat}>
@@ -89,6 +90,7 @@ export function SimpleNavigation({agent,robots,selected,fleets,onView,onSelect,o
         {fleets.map(fleet=><FleetRow key={fleet.name} fleet={fleet} robots={robots} onFleet={onFleet}/>)}
         <button className="side-add" onClick={onNewFleet}><Plus size={15}/>New fleet</button>
       </SidebarSection>
+      {missions}
       {history}
     </nav>
     <div className="simple-navigation-bottom">

@@ -346,6 +346,17 @@ pub fn tools(lerobot: bool) -> Vec<Value> {
 // Never cache robot state, access checks or a validation result.
 pub(super) type ToolIndex = HashMap<String, Value>;
 
+// Borrow immutable app and harness catalogs so listings and dispatch share
+// schema trees without keeping a second copy of the JSON.
+pub(super) fn index_catalog(definitions: &[Value]) -> HashMap<&str, &Value> {
+    let mut index = HashMap::with_capacity(definitions.len());
+    for definition in definitions {
+        let name = definition["name"].as_str().expect("tool name");
+        assert!(index.insert(name, definition).is_none(), "duplicate tool");
+    }
+    index
+}
+
 pub(super) fn index_tools(definitions: Vec<Value>) -> ToolIndex {
     let mut index = HashMap::with_capacity(definitions.len());
     for definition in definitions {

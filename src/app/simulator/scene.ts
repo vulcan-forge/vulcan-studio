@@ -2,7 +2,8 @@ import * as T from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { home } from "./home";
-import { center as midpoint, parked, type Pose } from "./motion";
+import { center as midpoint, parked } from "./motion";
+import type { Snapshot } from "./fleet";
 
 function dispose(root: T.Object3D) {
   root.traverse((node) => {
@@ -54,8 +55,16 @@ export async function createScene(canvas: HTMLCanvasElement, signal: AbortSignal
       node.geometry.computeVertexNormals();
     }
   });
-  const gantry = robot.getObjectByName("gantry")!;
-  const wheels = robot.getObjectByName("base_link")!.children.filter((n) => n.name.endsWith("_wheel"));
+  // The original and all clones share the same geometry and materials.
+  function rig(model: T.Group) {
+    return {
+      model,
+      gantry: model.getObjectByName("gantry")!,
+      wheels: model.getObjectByName("base_link")!.children.filter((n) => n.name.endsWith("_wheel")),
+    };
+  }
+  const template = robot.clone();
+  const rigs = [rig(robot)];
   const arrow = new T.Mesh(new T.CircleGeometry(0.093, 3), new T.MeshBasicMaterial({ color: 0x167bff }));
   arrow.position.set(0.35, 0, 0.03);
   robot.add(arrow);
@@ -73,7 +82,7 @@ export async function createScene(canvas: HTMLCanvasElement, signal: AbortSignal
   eyes.up.set(0, 0, 1);
   eyes.lookAt(1, 0, -0.35);
   eyes.position.set(0.212, 0, 0.95);
-  gantry.add(eyes);
+  rigs[0]!.gantry.add(eyes);
 
   const follow = new T.PerspectiveCamera(58, 1, 0.035, 30);
   follow.up.set(0, 0, 1);
@@ -106,12 +115,28 @@ export async function createScene(canvas: HTMLCanvasElement, signal: AbortSignal
   resize();
   return {
     resetCamera,
-    draw(p: Pose, view: "Home" | "Follow" | "Eyes") {
-      robot.position.set(p.x, p.y, 0);
-      robot.rotation.z = p.yaw;
-      gantry.position.z = p.lift;
-      for (const wheel of wheels) wheel.rotation.y = p.spin;
-      ring.material.color.set(parked(p) ? 0x3ade93 : 0xff9208);
+    draw(snapshot: Snapshot, view: "Home" | "Follow" | "Eyes") {
+      while (rigs.length < snapshot.robots.length) {
+        const model = template.clone();
+        scene.add(model);
+        rigs.push(rig(model));
+      }
+      for (let i = 0; i < rigs.length; i++) {
+        const { model, gantry, wheels } = rigs[i]!;
+        const p = snapshot.robots[i];
+        model.visible = !!p;
+        if (!p) continue;
+        model.position.set(p.x, p.y, 0);
+        model.rotation.z = p.yaw;
+        gantry.position.z = p.lift;
+        for (const wheel of wheels) wheel.rotation.y = p.spin;
+        if (p.id !== snapshot.selected) continue;
+        if (arrow.parent !== model) {
+          model.add(arrow, follow);
+          gantry.add(eyes);
+        }
+        ring.material.color.set(parked(p) ? 0x3ade93 : 0xff9208);
+      }
       center.material.color.copy(ring.material.color);
       active = view === "Eyes" ? eyes : view === "Follow" ? follow : camera;
       walls.visible = view === "Eyes";

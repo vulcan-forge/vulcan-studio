@@ -3,6 +3,7 @@ mod companion;
 mod astra;
 mod camera_teleop;
 mod app_tools;
+pub(crate) mod agent_surface;
 mod harness;
 pub mod execution;
 mod registry;

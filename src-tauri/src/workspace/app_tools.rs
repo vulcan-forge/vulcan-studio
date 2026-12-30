@@ -1,6 +1,7 @@
 //! Native application services shared by chat, MCP and authenticated API calls.
 use crate::{packages, services::setup::local_setup_service::LocalSetupService};
 use serde_json::{json, Value};
+use std::{collections::HashMap, sync::OnceLock};
 use tauri::{Emitter, Manager};
 fn schema(
     name: &str,
@@ -11,7 +12,7 @@ fn schema(
 ) -> Value {
     json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":read,"destructiveHint":!read,"openWorldHint":false}})
 }
-pub fn tools() -> Vec<Value> {
+fn definitions() -> Vec<Value> {
     vec![
     schema("list_packages","Read the actual desktop package catalog, installed runtimes, downloaded policies and SLAM connection. Robot Harness helpers are built into Desktop; LeRobot supports installation; SLAM can run as a verified local package or connect to a local service. Starting live mapping requires operator opt-in in Packages.",json!({}),&[],true),
     schema("get_package_progress","Read runtime setup and policy download progress/errors. Starting an operation is not completion; poll this tool.",json!({}),&[],true),
@@ -141,18 +142,24 @@ pub fn tools() -> Vec<Value> {
     schema("desktop_update","Check or download a signed desktop update, or explicitly install and restart. Install requires a verified download and no active robot operations; it closes this app session. Polling downloads is reflected in the Updates panel.",json!({"action":{"type":"string","enum":["check","download","install"]}}),&["action"],false),
 ]
 }
-static DEFINITIONS: std::sync::LazyLock<super::execution::ToolIndex> =
-    std::sync::LazyLock::new(|| super::execution::index_tools(tools()));
-
+// Definitions are static. Resolve names (including misses on every robot tool)
+// without building or cloning the package, SLAM and Studio schemas per call.
+pub fn tools() -> &'static [Value] {
+    static CATALOG: OnceLock<Vec<Value>> = OnceLock::new();
+    CATALOG.get_or_init(definitions)
+}
+fn definition(name: &str) -> Option<&'static Value> {
+    static INDEX: OnceLock<HashMap<&'static str, &'static Value>> = OnceLock::new();
+    INDEX.get_or_init(|| super::execution::index_catalog(tools())).get(name).copied()
+}
 pub fn is_tool(name: &str) -> bool {
-    DEFINITIONS.contains_key(name)
+    definition(name).is_some()
 }
 pub fn is_read(name: &str) -> bool {
-    DEFINITIONS.get(name).is_some_and(|t| t["annotations"]["readOnlyHint"] == true)
+    definition(name).is_some_and(|tool| tool["annotations"]["readOnlyHint"] == true)
 }
 pub async fn execute(name: &str, args: &Value) -> Result<Value, String> {
-    let definition = DEFINITIONS.get(name)
-        .ok_or("Unknown application tool")?;
+    let definition = definition(name).ok_or("Unknown application tool")?;
     super::execution::validate_schema(&definition["inputSchema"], args)?;
     let app = super::execution::app()?;
     let string = |key: &str| args[key].as_str().unwrap_or_default().to_owned();
@@ -319,8 +326,10 @@ mod tests {
         let names: std::collections::HashSet<_> =
             tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(tools.len(), names.len());
-        for tool in &tools {
+        for tool in tools {
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+            let name = tool["name"].as_str().unwrap();
+            assert!(std::ptr::eq(tool, definition(name).unwrap()));
         }
         assert!(!is_read("install_package"));
         assert!(!is_read("desktop_update"));
@@ -329,7 +338,7 @@ mod tests {
     #[test]
     fn tool_inputs_cannot_inject_shell_commands_or_arbitrary_installers() {
         let install = tools()
-            .into_iter()
+            .iter()
             .find(|t| t["name"] == "install_package")
             .unwrap();
         assert!(super::super::execution::validate_schema(

@@ -1,0 +1,88 @@
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: inherit;
+  cursor: pointer;
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+.trigger:hover { background: #ffffff0b; }
+
+.dialog {
+  margin: auto;
+  width: min(94vw, 560px);
+  max-height: 90dvh;
+  padding: 0;
+  overflow: auto;
+  color: #edf3fa;
+  color-scheme: dark;
+  background: #121b26;
+  border: 1px solid #344253;
+  border-radius: 16px;
+  box-shadow: 0 20px 80px #0009;
+  font: 14px/1.45 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.dialog::backdrop { background: #03070bbf; }
+.bar, .row, .dialog button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #121b26;
+  padding: 12px 18px;
+  border-bottom: 1px solid #ffffff15;
+}
+.bar svg:first-child { color: #ffb177; }
+.bar h2 { flex: 1; font-weight: 600; font-size: 17px; }
+.body, .section { display: grid; gap: 12px; min-width: 0; }
+.body { padding: 16px 18px; }
+.dialog p, .row span, .inventory { font-size: 13px; color: #b9c7d6; }
+.dialog p.error { color: #ffb1a4; }
+.row { flex-wrap: wrap; }
+.row span, .row strong { margin-right: auto; }
+.row input, .row select { flex: 1 1 134px; min-width: 0; }
+.dialog input, .dialog select, .dialog button {
+  color: inherit;
+  background: #1b2735;
+  border-radius: 8px;
+  border: 1px solid #354458;
+  padding: 8px 10px;
+  min-height: 38px;
+  font: inherit;
+}
+.dialog input::placeholder { color: #99abc0; }
+.dialog button { cursor: pointer; font-weight: 550; justify-content: center; }
+.dialog button:enabled:hover { filter: brightness(1.15); }
+.dialog button:disabled { opacity: .5; cursor: default; }
+.dialog :focus-visible { outline: 2px solid #ffb177; outline-offset: 1px; }
+.dialog button.primary { background: #ffa86c; color: #23130c; border-color: transparent; }
+.dialog button.danger { color: #ffb9af; }
+.section {
+  padding: 12px;
+  background: #0c141e;
+  border: 1px solid #293747;
+  border-radius: 12px;
+  gap: 8px;
+}
+.section > button { justify-self: start; font-size: 13px; }
+.section small { color: #afc0d4; text-transform: capitalize; }
+.section small[data-state=completed] { color: #80ddc0; }
+.section small[data-state=assigned] { color: #ffb177; }
+.inventory { border-top: 1px solid #ffffff15; padding-top: 12px; }
+.inventory summary { cursor: pointer; color: #dbe8f8; }
+.inventory > div, .inventory > p { margin-top: 10px; }
+@media (max-width: 460px) {
+  .body { padding: 14px; }
+  .row span { flex-basis: 100%; }
+  .dialog button, .dialog select, .dialog input { min-height: 44px; }
+  .dialog input, .dialog select { font-size: 16px; flex-basis: 100%; }
+  .row button { flex: 1; }
+}
