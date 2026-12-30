@@ -188,7 +188,7 @@ await page.addInitScript(({ frame,profile }) => {
           if (name === 'get_robot_capabilities' || name === 'get_robot_observations') return { ok:true, data: { robotId:state.fleetTest?input.robot_id:'lan-test', lerobotInstalled:state.installed, executionTransport:true, activeOperation:state.active, actions:state.actions, events:state.events, connection: {
             ipAddress:input.robot_id==='lan-two'?'192.168.1.21':'192.168.1.20', jointStreaming:true, jointTargets:!state.sim.legacy,transportEpoch:state.transportEpoch,linkEpoch:state.epoch||'first', commandReady:!state.commandsDown, observationsFresh:!state.stale,
             status:state.stale||state.commandsDown?'stale':'connected', commandsEnabled:!state.commandsDown&&!state.stale&&!state.standby, hostControl:{log:state.log || [{at:1733200000000,event:"relay.connected"}],actions_enabled:!state.standby,owner:state.standby?null:"lan"}, commandPort:5555, observationPort:5556, protocolVersion:2, observationsReceived:state.sim.on?state.sim.frame:Math.floor(performance.now()/24), observationAgeSeconds:state.stale?4:0.03,
-            observation:{state:state.voiceFixture??(state.sim.on?state.sim.feedback:{'left_shoulder_pan.pos':state.pan??12.5,'left_gripper.pos':22,'right_shoulder_pan.pos':-3,'z.pos':20,'x.vel':0,'y.vel':0,'theta.vel':0}),cameras:[{name:'front_left',imageAvailable:true,jpegBytes:200}],telemetry:{motors:{left_gripper:{age_s:.15,connected:true},right_gripper:{age_s:.3,connected:false}},capabilities:{base_ready:true,lift_ready:true,joint_units:"normalized",calibration_pose:state.sim.pose,arms:{left:{ready:true},right:{ready:true}}},battery:{state_of_charge:75,voltage:12.6},imu:{temperature_c:24},lidar:state.personFixture?{healthy:true,age_s:.02,scan:{timestamp_ns:Date.now()*1e6,
+            observation:{state:state.voiceFixture??(state.sim.on?state.sim.feedback:{'left_shoulder_pan.pos':state.pan??12.5,'left_gripper.pos':22,'right_shoulder_pan.pos':-3,'z.pos':20,'x.vel':0,'y.vel':0,'theta.vel':0}),cameras:[{name:'front_left',imageAvailable:true,jpegBytes:200}],telemetry:{motors:{left_gripper:{age_s:.15,connected:true},right_gripper:{age_s:.3,connected:false}},capabilities:{...(state.connector?{connector:state.connector,command_expiry:true,stop_motion:true}:{}),base_ready:true,lift_ready:true,joint_units:"normalized",calibration_pose:state.sim.pose,arms:{left:{ready:true},right:{ready:true}}},battery:{state_of_charge:75,voltage:12.6},imu:{temperature_c:24},lidar:state.personFixture?{healthy:true,age_s:.02,scan:{timestamp_ns:Date.now()*1e6,
               points:Array.from({length:80},(_,i)=>[230+i,state.obstacle ? .6 : 3])}}:{healthy:true,scan:{points:[[90,2,100],[180,1,90],[270,0.35,90],[181,0.15,70],[342,0.32,70],[96.681,0.029,12],[97.367,0.028,14],[98.054,0.028,16],[98.74,0.028,17],[99.42,0.028,20],[100.135,0.028,21],[100.851,0.028,24],[101.566,0.028,26],[102.282,0.027,27],[102.997,0.027,29],[103.713,0.026,31],[104.428,0.026,31],[105.144,0.026,31],[105.859,0.026,31],[106.575,0.027,31],[107.29,0.027,31],[108,0.028,30],[108.713,0.028,29],[109.425,0.028,27],[110.138,0.029,26],[110.851,0.029,24],[111.564,0.029,22],[112.276,0.029,21],[112.989,0.029,18],[113.702,0.029,17],[114.415,0.029,16],[115.127,0.03,15],[115.84,0.03,13],[116.56,0.032,12],[117.275,0.033,11],[117.991,0.035,10],[189.032,0.248,34],[189.741,0.246,108],[190.45,0.243,166],[191.2,0.24,169],[191.903,0.239,168],[192.605,0.239,166],[193.308,0.239,161],[194.011,0.241,145],[194.714,0.244,96],[195.416,0.247,86],[196.119,0.25,133],[196.822,0.262,139],[337.571,0.226,67],[338.28,0.225,107],[338.99,0.224,97],[339.706,0.221,82],[340.423,0.217,77],[341.139,0.215,70],[341.855,0.214,68],[342.572,0.216,56],[343.288,0.218,46],[344.005,0.221,49],[344.721,0.224,48],[345.437,0.228,52],[346.154,0.231,60]]}}},packetBytes:2048}
           } } };
           if (name === 'get_harness_context') return {ok:true,data:{slamAssociation:state.harnessSourceMismatch ? {status:'not_verified',reason:'SLAM is receiving a different robot.'} : {status:'verified',method:'adapter_address',reason:'Synthetic matching live robot source.'}}};
@@ -516,6 +516,21 @@ try {
   await view("Controls");
   await robot.getByRole('button',{name:'Move forward',exact:true}).waitFor();
   const forwardButton=robot.getByRole("button",{name:"Move forward",exact:true});
+  await page.evaluate(()=>window.__workspaceTest.connector={version:1,device:"lan-test",boot:"arm",revision:"v1",parts:["left"]});
+  await forwardButton.waitFor({state:"detached"});
+  await robot.getByText("Arm joints",{exact:true}).waitFor();
+  const beforeArmDrive=(await manualCalls()).length;
+  await page.keyboard.press("w");
+  assert.equal((await manualCalls()).length,beforeArmDrive);
+  await page.evaluate(()=>window.__workspaceTest.connector={version:1,device:"lan-test",boot:"rover",revision:"v1",parts:["base"]});
+  await forwardButton.waitFor();
+  assert(await forwardButton.isDisabled());
+  assert.equal(await robot.getByText("Arm joints",{exact:true}).count(),0);
+  await robot.getByRole("button",{name:"Enable controls"}).click();
+  assert(await forwardButton.isEnabled());
+  await page.evaluate(()=>window.__workspaceTest.connector=null);
+  await robot.getByText("Arm joints",{exact:true}).waitFor();
+  console.log("PASS connector arm and rover control availability");
   assert.equal(await robot.getByRole("button",{name:"Medium",exact:true}).getAttribute("aria-pressed"),"true");
   await robot.getByText("Manual controls",{exact:true}).click();
   assert(await forwardButton.isEnabled());
@@ -1974,6 +1989,9 @@ try {
   await askVision("Say: Four");
   await grantButton.click();
   await submitted(9);
+  // Submission precedes the audio reply and the grant commit. First observe
+  // the granted session so the detached check cannot pass before it exists.
+  await page.locator(".permission-dot").waitFor({state:"attached",timeout:5000});
   await page.evaluate(()=>{window.__workspaceTest.epoch="new-permission-scope";});
   await page.locator(".permission-dot").waitFor({state:"detached",timeout:5000});
   await askVision("Say: Five");

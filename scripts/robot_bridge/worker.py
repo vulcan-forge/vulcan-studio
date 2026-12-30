@@ -19,6 +19,7 @@ from zmq.utils.monitor import parse_monitor_message
 
 sys.path.insert(0, str(Path(__file__).parent / "robot-protocol"))
 import sourccey_pb2
+from connector import negotiate
 from robot_control import MotionControls, PROTOCOL_VERSION
 
 CONNECT_TIMEOUT_SECONDS = 10
@@ -27,6 +28,7 @@ SILENT_LINK_SECONDS = 10
 MAX_CAMERA_BYTES = 1024 * 1024
 context = zmq.Context()
 requests = queue.Queue()
+wake = threading.Event()
 sessions = {}
 motion = MotionControls(sourccey_pb2)
 
@@ -42,9 +44,11 @@ def read_requests():
             continue
         try:
             requests.put(json.loads(line))
+            wake.set()
         except ValueError:
             continue
     requests.put({"op": "shutdown"})
+    wake.set()
 
 
 CHANNELS = {"command": ("commands", zmq.PUSH), "observation": ("observations", zmq.PULL)}
@@ -335,6 +339,8 @@ try:
                         raise ValueError("Invalid advertised robot port.")
                 old = sessions.get(ip)
                 if old:
+                    if old.get("device_id") != request.get("deviceId"):
+                        raise ValueError("Address already belongs to another robot. Disconnect first.")
                     if (old["command_port"], old["observation_port"]) != (request["commandPort"], request["observationPort"]):
                         raise ValueError("Robot ports changed. Disconnect before selecting the new endpoint.")
                     if op == "restore" or status(old)["status"] == "connected":
@@ -348,7 +354,8 @@ try:
                 if len(sessions) >= 4:
                     raise ValueError("Disconnect a robot before opening another connection (maximum four).")
                 session = sessions[ip] = {
-                    "ip": ip, "command_port": request["commandPort"], "observation_port": request["observationPort"],
+                    "expected_profile": request.get("expectedProfile"),
+                    "ip": ip, "device_id": request.get("deviceId"), "command_port": request["commandPort"], "observation_port": request["observationPort"],
                     "pending": request_id if op == "connect" else None, "deadline": time.monotonic() + CONNECT_TIMEOUT_SECONDS,
                     "last_packet": None, "received": 0, "epoch": uuid.uuid4().hex, "transport_epoch": uuid.uuid4().hex, "needs_sample": True,
                     "link_events": 0, "established": op == "restore"}
@@ -375,6 +382,18 @@ try:
                         break
                     try:
                         version, observation, frames = parse_observation(packet)
+                        if session.get("profile_fault"):
+                            raise ValueError("Disconnect and verify the robot again.")
+                        try:
+                            negotiate(session, observation["telemetry"])
+                        except ValueError:
+                            # Never release into a different device or resume this link.
+                            session.pop("motion", None)
+                            session.pop("servo_streams", None)
+                            session["profile_fault"] = True
+                            session["last_packet"] = None
+                            interrupt(session)
+                            raise
                         merge_video(session, observation, frames, time.monotonic())
                     except Exception as error:
                         if session["pending"] and not session["established"]:
@@ -429,8 +448,9 @@ try:
                     if time.monotonic() - session.get("last_diagnostic", 0) > 10:
                         print(json.dumps({"code": "observation_error", "ipAddress": ip, "detail": str(error)[:300]}), file=sys.stderr, flush=True)
                         session["last_diagnostic"] = time.monotonic()
+        wake.clear()
         if requests.empty():
-            time.sleep(0.01)
+            wake.wait(.01)
 finally:
     for ip in list(sessions):
         close_session(ip)

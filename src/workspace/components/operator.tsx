@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { robotAccess } from "../../../packages/sdk/connector";
 import styles from "./operator.module.css";
 
 type Sample = {
@@ -134,8 +135,7 @@ export function Operator({
     age * 1000 + Math.max(0, now - received) < 750;
   const host = sample?.hostControl;
   const sensors = sample?.observation?.telemetry;
-  const caps = sensors?.capabilities as
-    { base_ready?: boolean; lift_ready?: boolean } | undefined;
+  const access = robotAccess(sensors?.capabilities,host,live);
   const ready =
     live &&
     sample.commandsEnabled &&
@@ -433,14 +433,12 @@ export function Operator({
               "turn_right",
               "up",
               "down",
-            ].map((dir) => (
+            ].filter(dir=>access.parts.includes(["up","down"].includes(dir)?"lift":"base")).map((dir) => (
               <button
                 key={dir}
                 disabled={
                   !enabled ||
-                  !(["up", "down"].includes(dir)
-                    ? caps?.lift_ready
-                    : caps?.base_ready)
+                  !access.available(["up", "down"].includes(dir) ? "lift" : "base")
                 }
                 onPointerDown={(e) => {
                   if (

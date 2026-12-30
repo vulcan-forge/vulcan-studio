@@ -565,9 +565,13 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
             return Err("Start the robot host before connecting".into());
         }
         let _guard = LIFECYCLE.lock().await;
-        let endpoint = json!({"ipAddress":ip,"commandPort":robot["commandPort"].as_u64().unwrap_or(5555),
+        let mut endpoint = json!({"ipAddress":ip,"deviceId":robot["localId"].as_str().unwrap_or(id),"commandPort":robot["commandPort"].as_u64().unwrap_or(5555),
                               "observationPort":robot["observationPort"].as_u64().unwrap_or(5556)});
         let result = super::robot_io::request(&app, "connect", endpoint.clone()).await?;
+        let profile = &result["connection"]["observation"]["telemetry"]["capabilities"]["connector"];
+        if profile.is_object() {
+            endpoint["expectedProfile"] = profile.clone();
+        }
         {
             let mut h = history();
             let entry = h.entry(id.into()).or_default();
@@ -658,11 +662,24 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
     // A delayed status read or operation lock must not turn an old intent
     // into a fresh servo command after the UI's cancellation deadline.
     let submitted_ms = chrono::Utc::now().timestamp_millis();
-    let connection = live_for(robot, name == "step_robot_joint").await?;
+    let connection = live_for(robot, matches!(name, "drive_robot" | "step_robot_joint")).await?;
     if connection["status"] != "connected"
         || connection["observationAgeSeconds"].as_f64().is_none_or(|age| age > 0.75)
     {
         return Err("Fresh robot observations are required. Waiting for the connection.".into());
+    }
+    let profile = &connection["observation"]["telemetry"]["capabilities"]["connector"];
+    if let Some(parts) = profile["parts"].as_array() {
+        let part = match name {
+            "drive_robot" if args["direction"]=="up" || args["direction"]=="down" => "lift",
+            "drive_robot" => "base",
+            "step_robot_joint" => args["side"].as_str().unwrap_or_default(),
+            _ => "",
+        };
+        if (!part.is_empty() && !parts.iter().any(|p| p == part))
+            || (requires_lerobot(name) && profile["revision"] != "sourccey-p3-v1") {
+            return Err("Operation unavailable for this robot profile.".into());
+        }
     }
     if requires_lerobot(name) && connection["commandsEnabled"] != true {
         return Err("The robot host must advertise protocol 3 command expiry and stop support before LeRobot execution.".into());

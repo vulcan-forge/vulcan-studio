@@ -14,6 +14,10 @@ if (event?.type === "discovered") {
 }
 ```
 
+For protocol 3 hosts, use `validateProfile` to check the installed parts
+and `robotAccess` to overlay current readiness and ownership. See the
+[connector contract and simulator](../../docs/universal-connector.md).
+
 Supply a JSON string. Malformed JSON and malformed discovery or telemetry
 records return null. Handle only event types you recognize. Use null for
 unavailable battery, latency, temperature or signal readings.

@@ -41,6 +41,10 @@ async fn spawn(app: &AppHandle) -> Result<Worker, String> {
                 include_str!("../../../scripts/robot_bridge/worker.py"),
             ),
             (
+                "connector.py",
+                include_str!("../../../scripts/robot_bridge/connector.py"),
+            ),
+            (
                 "robot_control.py",
                 include_str!("../../../scripts/robot_bridge/robot_control.py"),
             ),
@@ -138,6 +142,14 @@ async fn spawn(app: &AppHandle) -> Result<Worker, String> {
         input,
         pending,
     })
+}
+
+pub(super) async fn prepare(app: &AppHandle) {
+    let mut guard = worker().lock().await;
+    if guard.is_none() {
+        // A failed warmup leaves the normal connect path available for retry.
+        *guard = spawn(app).await.ok();
+    }
 }
 
 pub async fn request(app: &AppHandle, op: &str, args: Value) -> Result<Value, String> {

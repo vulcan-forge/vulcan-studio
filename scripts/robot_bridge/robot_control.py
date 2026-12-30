@@ -4,6 +4,7 @@ Every wire command expires on the host. Leases are never resumed after link loss
 Sequences fence delayed HTTP requests. Results acknowledge sending, not movement.
 """
 import math
+import os
 import time
 import zmq
 
@@ -46,6 +47,9 @@ class MotionControls:
         offset = max((value for at, value in session.get("clock_samples", ()) if 0 <= now-at < 2),
                      default=host_time-session["last_packet"]*1000)
         msg.expires_at_unix_ms = max(1, int(now*1000 + offset + 300))
+        if session.get("binding"):
+            msg.connector_binding = session["binding"]
+            msg.command_id = os.urandom(16)
         for key, value in values.items():
             msg.update_fields.append(key)
             if key in ("untorque_left", "untorque_right", "stop_motion"):
@@ -230,6 +234,12 @@ class MotionControls:
         if not component_available(control, "lift" if lease["direction"] in ("up", "down") else "base"):
             # Never send a release over a different driver's command.
             session.pop("motion", None)
+            return
+        caps = session["observation"]["telemetry"].get("capabilities", {})
+        readiness = "lift_ready" if lease["direction"] in ("up", "down") else "base_ready"
+        if (session.get("protocol_version") != PROTOCOL_VERSION or caps.get(readiness) is not True
+                or caps.get("command_expiry") is not True or caps.get("stop_motion") is not True):
+            self.stop(session)
             return
         if now >= lease["deadline"] or not session.get("command_ready") or not session.get("last_packet") or now-session["last_packet"] > .75:
             self.stop(session)

@@ -35,6 +35,9 @@ class Host:
         self.drop_command = False
         self.drop_observation = False
         self.delay_ms = 0
+        self.receipts = None
+        self.frame_bytes = 0
+        self.profile = None
         self.rotate = False
         self.front_ok = True
         self.actions = []
@@ -53,6 +56,7 @@ class Host:
         self.command_port = command.bind_to_random_port(f"tcp://{self.ip}")
         self.observation_port = observation.bind_to_random_port(f"tcp://{self.ip}")
         self.ready.set()
+        frame_due = 0
         while self.running:
             if self.drop_command and command is not None:
                 command.close(linger=0)
@@ -70,12 +74,17 @@ class Host:
                 action = proto.SourcceyRobotAction()
                 action.ParseFromString(command.recv())
                 self.actions.append(action)
-            if not self.paused and observation is not None:
+                if self.receipts is not None:
+                    self.receipts.put(action)
+            if not self.paused and observation is not None and time.monotonic() >= frame_due:
+                if self.receipts is not None:
+                    frame_due = time.monotonic() + .015
                 state = proto.SourcceyRobotState(protocol_version=self.version)
                 state.left_arm_joints.shoulder_pan = 12.5
                 state.right_arm_joints.shoulder_pan = 12.5
                 state.base_position.z_pos = 20
                 state.telemetry_json = json.dumps({"schema_version": 1, "control": self.control, "host_time_ms": int(time.time()*1000) - self.delay_ms, "capabilities": {
+                    **({"connector": self.profile} if self.profile is not None else {}),
                     "command_expiry": True, "stop_motion": True, "base_ready": True, "lift_ready": True,
                     "joint_units": "normalized", "arms": {"left": {"ready": True}, "right": {"ready": True}}},
                     "imu": {"temperature_c": 24}, "lidar": {"scan": {"points": [[90, 2, 100]]}}})
@@ -85,12 +94,15 @@ class Host:
                     telemetry["capabilities"]["joint_feedback"] = True
                     telemetry["video"] = {"front": {"healthy": self.front_ok}, "wrist": {"healthy": True}}
                     state.telemetry_json = json.dumps(telemetry)
-                state.cameras.add(name="wrist" if self.rotate else "front", image_data=b"\xff\xd8\xff\xd9")
+                state.cameras.add(name="wrist" if self.rotate else "front", image_data=b"\xff\xd8" + bytes(self.frame_bytes) + b"\xff\xd9")
                 try:
                     observation.send(state.SerializeToString(), zmq.NOBLOCK)
                 except zmq.Again:
                     pass
-            time.sleep(.015)
+            if self.receipts is None:
+                time.sleep(.015)
+            else:
+                command.poll(2)
         for sock in (command, observation):
             if sock is not None:
                 sock.close(linger=0)
@@ -119,7 +131,7 @@ class Worker:
         return result
 
     def connect(self, host):
-        return self.request("connect", ipAddress=host.ip, commandPort=host.command_port, observationPort=host.observation_port)
+        return self.request("connect", deviceId="bench" if host.profile else None, ipAddress=host.ip, commandPort=host.command_port, observationPort=host.observation_port)
 
     def close(self):
         try:
@@ -128,6 +140,90 @@ class Worker:
         except (BrokenPipeError, subprocess.TimeoutExpired):
             self.process.kill()
             self.process.wait()
+
+
+@pytest.mark.parametrize("parts", [["left"], ["base"], []])
+def test_connector_enforces_profile_and_retires_changed_boot(parts):
+    host, worker = Host(), Worker()
+    try:
+        host.profile = dict(version=1, boot="first", device="bench", revision="r1", parts=parts)
+        assert worker.connect(host)["ok"]
+        drive = dict(operation="drive", direction="forward", controllerId="test", sequence=1)
+        result = worker.request("control", ipAddress=host.ip, control=drive)
+        assert result["ok"] == ("base" in parts)
+        if "base" not in parts:
+            assert not host.actions
+        host.profile = dict(host.profile, boot="second")
+        for _ in range(50):
+            time.sleep(.01)
+            status = worker.request("status")["data"]["connections"][0]
+            if status["status"] == "stale":
+                break
+        assert not status["commandsEnabled"]
+        assert not status["control"]["active"]
+        assert not worker.request("control", ipAddress=host.ip, control=dict(drive, sequence=2))["ok"]
+    finally:
+        worker.close()
+        host.close()
+
+
+def test_arm_grant_requires_new_input_and_emits_bound_command():
+    host, worker = Host(), Worker()
+    try:
+        host.profile = dict(version=1, boot="first", device="bench", revision="r1", parts=["left"])
+        host.control["studio_parts"] = []
+        assert worker.connect(host)["ok"]
+        step = dict(operation="servo", controllerId="bench", sequence=1,
+                    side="left", joint="shoulder_pan", delta=1)
+        assert not worker.request("control", ipAddress=host.ip, control=step)["ok"]
+        host.control["studio_parts"] = ["left"]
+        for _ in range(50):
+            time.sleep(.01)
+            if worker.request("status")["data"]["connections"][0]["commandsEnabled"]:
+                break
+        assert not host.actions
+        assert worker.request("control", ipAddress=host.ip, control=dict(step, sequence=2))["ok"]
+        for _ in range(50):
+            if host.actions:
+                break
+            time.sleep(.01)
+        assert len(host.actions) == 1
+        action = host.actions[0]
+        assert action.connector_binding == "bench:first:r1"
+        assert len(action.command_id) == 16
+        assert action.left_arm_target_joints.shoulder_pan == pytest.approx(13.5)
+    finally:
+        worker.close()
+        host.close()
+
+
+def test_restore_cannot_downgrade_a_profiled_host():
+    host, worker = Host(), Worker()
+    try:
+        expected = dict(version=1, boot="first", device="bench", revision="r1", parts=["left"])
+        worker.request("restore", ipAddress=host.ip, commandPort=host.command_port,
+                       observationPort=host.observation_port, deviceId="bench", expectedProfile=expected)
+        time.sleep(.25)
+        status = worker.request("status")["data"]["connections"][0]
+        assert status["invalidPackets"] and not status["commandsEnabled"]
+        assert not host.actions
+    finally:
+        worker.close()
+        host.close()
+
+
+@pytest.mark.parametrize("change", [dict(device="other"), dict(parts=["base","base"]),
+                                    dict(version=2), dict(parts=["shell"]), dict(tool="drive")])
+def test_invalid_connector_never_connects(change):
+    host, worker = Host(), Worker()
+    try:
+        host.profile = dict(version=1, boot="first", device="bench", revision="r1", parts=["base"])
+        host.profile.update(change)
+        assert not worker.connect(host)["ok"]
+        assert not host.actions
+    finally:
+        worker.close()
+        host.close()
 
 
 @pytest.fixture

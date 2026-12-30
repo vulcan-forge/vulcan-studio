@@ -1,4 +1,5 @@
 "use client";
+import {robotAccess} from "../../../packages/sdk/connector";
 import {useEffect,useLayoutEffect,useRef,useState} from "react";
 import type {useRobotWorkspace} from "../hooks/use-robot-workspace";
 import {useChatArms} from "./chat-arms";
@@ -82,7 +83,10 @@ function review(call:Call){
 
 export function useAgentTools(w:Workspace,enabled:boolean,model:string,epoch:unknown,grants:Permissions,saved:{voiceSeconds:VoiceLimit|null;drive:boolean}|null){
   const robot=w.selected;
-  const scope=enabled && robot && w.connected.includes(robot)?JSON.stringify([robot,epoch,model]):"";
+  const link=w.runtime.connection;
+  const access=robotAccess(link?.observation?.telemetry.capabilities,link?.hostControl,w.runtime.fresh);
+  const scope=enabled && robot && w.connected.includes(robot)?JSON.stringify([robot,epoch,model,access.profile && link?.linkEpoch,
+    access.profile && access.parts.map(p=>access.available(p))]):"";
   const trip=useTrip(scope,w.chatId,w.studio.speedControl,saved);
   const [pending,setPending]=useState<Proposal|null>(null);
   const latest=useRef({scope,chat:w.chatId});
@@ -344,6 +348,11 @@ export function useAgentTools(w:Workspace,enabled:boolean,model:string,epoch:unk
     }
     const label=review(call);
     const a=call.arguments;
+    if(access.profile || access.invalid){
+      const part=call.name==="drive_robot"?(["up","down"].includes(String(a.direction))?"lift":"base"):
+        call.name==="step_robot_joint"?(a.side==="left"?"left":"right"):null;
+      if(part && !access.parts.includes(part))return "This robot does not have that part.";
+    }
     if(label){
       if(call.name==="drive_robot" && (!w.rightOpen || w.robotView!=="drive")){
         w.studio.openPanel("drive");

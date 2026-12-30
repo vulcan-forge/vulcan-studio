@@ -420,6 +420,10 @@ fn request_route(
 
 async fn scan_lan(token: &str) -> Result<(), String> {
     use crate::modules::robot::services::discovery_service::LanRobotDiscoveryService;
+    // Startup of the transport overlaps discovery. No sockets or device commands.
+    if let Ok(app) = execution::app() {
+        tauri::async_runtime::spawn(async move { robot_io::prepare(&app).await });
+    }
     match LanRobotDiscoveryService::discover_lan_robots().await {
         Ok(result) => {
             let robots: Vec<Value> = result.hosts.into_iter().map(|host| {

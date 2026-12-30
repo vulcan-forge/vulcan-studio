@@ -1,4 +1,5 @@
 "use client";
+import {robotAccess} from "../../../packages/sdk/connector";
 import {FollowButton,FollowPanel} from "./follow-panel";
 import { RobotAudio } from "./robot-audio";
 import { ArmPanel } from "./arm-panel";
@@ -168,8 +169,10 @@ function ConnectedRobotDetails({ w, onPackages }: { w: Workspace; onPackages: ()
   const capabilities=connection?.observation?.telemetry.capabilities as {base_ready?:boolean;lift_ready?:boolean;joint_units?:string;calibration_pose?:Record<string,number>|null;arms?:Record<string,{ready?:boolean}>} | undefined;
   const drivers=connection?.hostControl?.drivers;
   const busy=(part:string)=>!!drivers?.[part] && drivers[part]!=="lan";
-  const baseReady=capabilities?.base_ready===true && !busy("base");
-  const liftReady=capabilities?.lift_ready===true && !busy("lift");
+  const access=robotAccess(capabilities,connection?.hostControl,runtime.fresh);
+  const defaults=access.profile?[]:cameraKeys;
+  const baseReady=access.available("base") && !busy("base");
+  const liftReady=access.available("lift") && !busy("lift");
   const [armed, setArmed] = useState(false);
   const [gesturesMode, chooseGestures] = useState(false);
   const localOperator = section==="teleoperator" && !gesturesMode;
@@ -182,9 +185,12 @@ function ConnectedRobotDetails({ w, onPackages }: { w: Workspace; onPackages: ()
   const readFeedback=useCallback((signal:AbortSignal)=>refresh(w.selected,signal,true),[refresh,w.selected]);
   const ready = fresh && connection?.commandsEnabled === true && !runtime.snapshot?.activeOperation;
   const available = ready && !runtime.pending;
-  useDriveDefault(w.selected, rightOpen && showPad,
+  const profiled=!!access.profile;
+  useEffect(()=>{if(profiled)setArmed(false)},[profiled,connection?.linkEpoch,w.selected]);
+  useEffect(()=>{if(profiled && !ready)setArmed(false)},[profiled,ready]);
+  useDriveDefault(w.selected, rightOpen && showPad && !access.profile,
     fresh ? connection?.hostControl?.actions_enabled : undefined, ready, setArmed);
-  const manual = available && armed && rightOpen && showPad;
+  const manual = available && !access.invalid && armed && rightOpen && showPad;
   const drive = useManualDrive(w.selected, manual, speed, error => {
     // The failed hold is already released. A rejected packet must not
     // toggle the local lock. Link loss and Stop still disarm independently.
@@ -207,10 +213,12 @@ function ConnectedRobotDetails({ w, onPackages }: { w: Workspace; onPackages: ()
     : control?.actions_enabled === false ? "Start the robot to drive"
     : control?.owner && control.owner !== "lan" ? "Another controller is driving"
     : runtime.snapshot?.activeOperation ? "Another operation is running"
+    : access.profile && !access.parts.some(p=>access.available(p)) ? "Observation only · Check part access and readiness on the robot"
     : !ready ? "Waiting for the command link"
-    : !armed ? "Select Enable to drive"
+    : !armed ? access.profile ? "Select Enable to control this robot" : "Select Enable to drive"
     : busy("base") ? "Wheels in use by web"
     : busy("lift") ? "Lift in use by web"
+    : !access.parts.includes("base") ? "Use the available controls below"
     : !baseReady ? "Wheel controls unavailable"
     : shortcuts;
   const hold=drive.hold, release=drive.release, releaseManual=drive.releaseManual;
@@ -257,7 +265,7 @@ function ConnectedRobotDetails({ w, onPackages }: { w: Workspace; onPackages: ()
           </div>
           {!cameras.some(c=>feed==="all"||feed===c.name)&&<p className="robot-note">No matching camera reported.</p>}
           <div className="robot-camera-grid">{(section==="cameras" && feed==="all"
-            ? [...cameraKeys.map(name => cameras.find(c=>c.name===name) || {name,imageAvailable:false}), ...cameras.filter(c=>!cameraKeys.includes(c.name))]
+            ? [...defaults.map(name => cameras.find(c=>c.name===name) || {name,imageAvailable:false}), ...cameras.filter(c=>!defaults.includes(c.name))]
             : cameras).filter(c=>feed==="all"||feed===c.name).map(c=>
             <CameraFeed key={JSON.stringify([w.selected,section,c.name,photo])} id={w.selected!} name={c.name} active={runtime.fresh&&c.imageAvailable} still={section==="images"}/>
           )}
@@ -279,7 +287,7 @@ function ConnectedRobotDetails({ w, onPackages }: { w: Workspace; onPackages: ()
           </div>
           {w.studio.follow && rightOpen && <FollowPanel key={w.studio.follow.id+connection?.linkEpoch} w={w}/>}
           {preview && !w.studio.follow && <div className="robot-camera-grid">
-            {[...cameraKeys.map(name=>cameras.find(c=>c.name===name)||{name,imageAvailable:false}),...cameras.filter(c=>!cameraKeys.includes(c.name))].map(c=>
+            {[...defaults.map(name=>cameras.find(c=>c.name===name)||{name,imageAvailable:false}),...cameras.filter(c=>!defaults.includes(c.name))].map(c=>
               <CameraFeed key={JSON.stringify([w.selected,c.name])} id={w.selected!} name={c.name} active={runtime.fresh&&c.imageAvailable}/>)}
             <LidarView leftPan={connection?.observation?.state?.["left_shoulder_pan.pos"]} rightPan={connection?.observation?.state?.["right_shoulder_pan.pos"]} zoom={w.studio.zoom} value={lidar} fresh={runtime.fresh}/>
           </div>}
@@ -289,10 +297,10 @@ function ConnectedRobotDetails({ w, onPackages }: { w: Workspace; onPackages: ()
               manual && (["up","down"].includes(direction)?liftReady:baseReady)
                 ? drive.startMove(direction,speed,deadline,background):undefined} agent={w.studio.speedControl} level={level} select={setLevel} ready={available}
               locked={!armed || (!ready && !quietGap)} toggle={()=>{release();setArmed(v=>!v)}}/>
-            <div className="robot-drive-layout"><div className="robot-direction-pad">{[["turn_left","Rotate left",RotateCcw],["forward","Forward",ArrowUp],["turn_right","Rotate right",RotateCw],["left","Left",ArrowLeft],["backward","Backward",ArrowDown],["right","Right",ArrowRight]].map(([direction,name,Icon])=>{const DirectionIcon=Icon as typeof ArrowUp;return <button key={direction as string} aria-label={`Move ${String(name).toLowerCase()}`} disabled={!manual || !baseReady} {...press(direction as string)}><DirectionIcon size={20}/><span>{name as string}</span></button>;})}</div><div className="robot-lift-pad"><button disabled={!manual || !liftReady} aria-label="Lift up" {...press("up")}><ArrowUp size={18}/>Lift</button><button disabled={!manual || !liftReady} aria-label="Lift down" {...press("down")}><ArrowDown size={18}/>Lower</button></div></div>
+            {(access.parts.includes("base") || access.parts.includes("lift")) && <div className="robot-drive-layout">{access.parts.includes("base") && <div className="robot-direction-pad">{[["turn_left","Rotate left",RotateCcw],["forward","Forward",ArrowUp],["turn_right","Rotate right",RotateCw],["left","Left",ArrowLeft],["backward","Backward",ArrowDown],["right","Right",ArrowRight]].map(([direction,name,Icon])=>{const DirectionIcon=Icon as typeof ArrowUp;return <button key={direction as string} aria-label={`Move ${String(name).toLowerCase()}`} disabled={!manual || !baseReady} {...press(direction as string)}><DirectionIcon size={20}/><span>{name as string}</span></button>;})}</div>}{access.parts.includes("lift") && <div className="robot-lift-pad"><button disabled={!manual || !liftReady} aria-label="Lift up" {...press("up")}><ArrowUp size={18}/>Lift</button><button disabled={!manual || !liftReady} aria-label="Lift down" {...press("down")}><ArrowDown size={18}/>Lower</button></div>}</div>}
             <div className="drive-hint" role="status">{hint}
             </div>
-            <ArmPanel key={w.selected} streaming={connection?.jointStreaming===true} absolute={connection?.jointTargets===true} readFeedback={readFeedback} fault={connection?.linkEpoch} desktop hostFault={connection?.hostControl?.actions_enabled===false?connection.hostControl.error||"Start accepting actions":undefined} voiceArm={w.studio.voiceArm} driveBusy={drive.active} agent={w.studio.armAgent} expand={w.studio.expand} control={w.studio.armControl} plan={w.studio.armPlan}
+            {(access.parts.includes("left") || access.parts.includes("right")) && <ArmPanel installed={access.parts} key={w.selected} streaming={connection?.jointStreaming===true} absolute={connection?.jointTargets===true} readFeedback={readFeedback} fault={connection?.linkEpoch} desktop hostFault={connection?.hostControl?.actions_enabled===false?connection.hostControl.error||"Start accepting actions":undefined} voiceArm={w.studio.voiceArm} driveBusy={drive.active} agent={w.studio.armAgent} expand={w.studio.expand} control={w.studio.armControl} plan={w.studio.armPlan}
               pose={capabilities?.calibration_pose} sequence={connection?.observationsReceived}
               enabled={manual} positions={connection?.observation?.state} busy={busy}
               available={side=>!busy(side) && capabilities?.arms?.[side]?.ready===true && capabilities.joint_units==="normalized"}
@@ -306,7 +314,7 @@ function ConnectedRobotDetails({ w, onPackages }: { w: Workspace; onPackages: ()
                   runtime.setError(error instanceof Error ? error.message : String(error));
                   throw error;
                 }
-              }}/>
+              }}/>}
           </section>}
           </div>
           {section==="drive" && rightOpen && w.selected && <RobotAudio

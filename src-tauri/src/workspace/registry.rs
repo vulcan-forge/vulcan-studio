@@ -280,10 +280,11 @@ const SENSORS:&[&str]=&["get_robot_capabilities","get_robot_observations","get_r
 pub(super) fn connected_tools()->Vec<&'static str>{
     AGENT_TOOLS.iter().chain(SENSORS).chain(PROPOSALS).copied().collect()
 }
-fn proposal_tools()->Vec<Value>{
+fn proposal_tools(a: &Access)->Vec<Value>{
+    let parts = a.studio.as_deref().and_then(|ctx| ctx["state"]["hardware"]["parts"].as_object());
     super::execution::tools(false).into_iter().chain(super::app_tools::tools())
         .filter(|t|PROPOSALS.contains(&t["name"].as_str().unwrap_or_default()))
-        .map(|mut t|{
+        .filter_map(|mut t|{
             let name=t["name"].clone();
             let schema=&mut t["inputSchema"];
             schema["properties"].as_object_mut().unwrap().remove("robot_id");
@@ -302,8 +303,20 @@ fn proposal_tools()->Vec<Value>{
                 schema["required"]=json!(["side","joint","delta"]);
                 schema["properties"]["delta"]=json!({"type":"number","minimum":-5,"maximum":5});
             }
+            if let Some(parts) = parts {
+                let properties = &mut schema["properties"];
+                if name == "drive_robot" {
+                    let directions = properties["direction"]["enum"].as_array_mut()?;
+                    directions.retain(|d| parts.contains_key(if d=="up" || d=="down" {"lift"} else {"base"}));
+                    if directions.is_empty() { return None; }
+                } else if name == "step_robot_joint" {
+                    let sides = properties["side"]["enum"].as_array_mut()?;
+                    sides.retain(|s| parts.contains_key(s.as_str().unwrap_or_default()));
+                    if sides.is_empty() { return None; }
+                }
+            }
             t["description"]=json!(format!("Request in the user's selected Studio window. Motion needs operator approval. Submit only one per turn. {}",t["description"].as_str().unwrap_or_default()));
-            t
+            Some(t)
         }).collect()
 }
 
@@ -369,7 +382,7 @@ async fn tools_for_access(a:&Access)->Value {
             }
         }
         list.extend(device_tools(a));
-        if native {list.extend(proposal_tools());}
+        if native {list.extend(proposal_tools(a));}
         if a.studio.as_deref().is_some_and(|ctx| ctx["voiceImageOnly"] == true) {
             list.retain(|item| item["name"] == "get_robot_camera");
         }
@@ -495,7 +508,7 @@ async fn dispatch(a: &Access, name: &str, args: &Value, native_token: Option<&st
             return Err(error(StatusCode::FORBIDDEN,"Use the requesting Studio's context."));
         }
         if PROPOSALS.contains(&name) {
-            let tool=proposal_tools().into_iter().find(|t| t["name"]==name)
+            let tool=proposal_tools(a).into_iter().find(|t| t["name"]==name)
                 .ok_or_else(||error(StatusCode::FORBIDDEN,"Unknown Studio request."))?;
             super::execution::validate_schema(&tool["inputSchema"],args)
                 .map_err(|msg|error(StatusCode::BAD_REQUEST,&msg))?;
@@ -1105,6 +1118,19 @@ mod tests {
         assert!(reply["tools"][0]["result"]["error"].is_string());
         assert_eq!(reply["tools"][1]["result"],proposal);
         assert_eq!(reply["tools"].as_array().unwrap().len(),2);
+    }
+    #[tokio::test]
+    async fn connector_scopes_motion_proposals_to_installed_parts() {
+        let root=new_workspace().await.unwrap().0["token"].as_str().unwrap().to_owned();
+        trust_native_owner(&root);
+        let ctx=json!({"robotId":"selected","state":{"hardware":{"parts":{"left":"Ready"}}}});
+        let lease=studio_session(&root,Some("selected"),&ctx).unwrap();
+        let a=access(&lease.token).unwrap();
+        let tools=proposal_tools(&a);
+        assert!(!tools.iter().any(|t|t["name"]=="drive_robot"));
+        let joint=tools.iter().find(|t|t["name"]=="step_robot_joint").unwrap();
+        assert_eq!(joint["inputSchema"]["properties"]["side"]["enum"],json!(["left"]));
+        assert!(run_tool(&a,"drive_robot",&json!({"direction":"forward","duration_ms":350,"speed":0.2})).await.is_err());
     }
     #[tokio::test]
     async fn device_tools_are_scoped_reads_and_review_only_audio(){

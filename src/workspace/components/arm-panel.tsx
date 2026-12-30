@@ -24,6 +24,7 @@ export function validPlan(plan:ArmPlan) {
 }
 export type ArmControl = React.MutableRefObject<((execute:boolean)=>string)|null>;
 type Props = {
+  installed?:readonly string[];
   hostFault?:string;voiceArm?:React.Ref<ArmRunner>;driveBusy?:()=>boolean;
   control:ArmControl; agent?:React.Ref<ArmHandler>; expand?:object;
   readFeedback?:(signal:AbortSignal)=>Promise<void>;
@@ -558,7 +559,7 @@ export function ArmPanel(props:Props) {
       </button>
     </div>
     {note?<small className="joint-feedback" role="status">{note}</small>:feedback.note}
-    <div className="arm-pair">{sides.map(side=>{
+    <div className="arm-pair">{sides.filter(side=>!props.installed || props.installed.includes(side)).map(side=>{
       const joint=chosen[side], value=positions?.[side+"_"+joint+".pos"], target=Number(targets[side]);
       const live=enabled && available(side) && !running?.reset;
       const active=!running?.reset && running?.side===side;

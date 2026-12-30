@@ -77,7 +77,7 @@ test("read-only control questions cannot be combined with a motor request",()=>{
 });
 
 test("natural arm requests and side replies are bounded and distinct from status questions",()=>{
-  const right={kind:"lift",side:"right",units:3};
+  const right={kind:"lift",side:"right",units:3} as const;
   expect(unspecifiedLift("Can you lift your arm")).toBe(3);
   expect(parseArm("lets lift your right arm a few units you decide")).toEqual(right);
   expect(parseArm("Let’s raise the right arm by a few units, you choose.")).toEqual(right);

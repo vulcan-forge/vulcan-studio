@@ -1,3 +1,4 @@
+export { robotAccess, validateProfile } from "./connector";
 export type Robot = {
   id: string;
   name: string;

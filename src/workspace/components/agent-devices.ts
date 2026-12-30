@@ -1,3 +1,4 @@
+import {robotAccess} from "../../../packages/sdk/connector";
 import {hostRejected} from "../lib/voice-arms";
 import {controlQuestion,jointQuestion,nameQuestion} from "../lib/voice-intent";
 import {hardwareGroups,hardwareSnapshot,robotIdentity} from "./station-overview";
@@ -17,6 +18,7 @@ export function deviceInventory(runtime:Workspace["runtime"],robot:string){
   const obs=fresh?runtime.connection?.observation:undefined;
   const sample=obs?.telemetry;
   const state=obs?.state;
+  const access=robotAccess(runtime.connection?.observation?.telemetry.capabilities,runtime.connection?.hostControl,fresh);
   const data=hardwareSnapshot(sample,fresh,state);
   const events=sample?.events as {audio_state?:Record<string,unknown>;enabled?:boolean}|undefined;
   const audio=events?.audio_state;
@@ -26,12 +28,15 @@ export function deviceInventory(runtime:Workspace["runtime"],robot:string){
   for(const group of hardwareGroups(sample,fresh)){
     for(const row of group.rows){
       const {id}=row;
+      if(group.label.endsWith(" arm") && !access.parts.includes(id.startsWith("left_")?"left":"right"))continue;
+      if(access.profile && group.label==="Cameras" && !obs?.cameras.some(c=>c.name===id))continue;
       const device:Device={connected:flag(row.ok),kind:id,actions:[]};
       devices[id]=device;
       if(group.label.endsWith(" arm")){
         Object.assign(device,{kind:"joint",position:number(data.positions[id+".pos"]),
           calibration:number(data.calibrationPose?.[id+".pos"]??data.calibrationPose?.[id]),
-          units:"normalized",actions:["step_robot_joint","studio_controls.target"]});
+          units:access.profile && (sample?.capabilities as {joint_units?:string})?.joint_units!=="normalized"?null:"normalized",
+          actions:access.profile && !access.available(id.startsWith("left_")?"left":"right")?[]:["step_robot_joint","studio_controls.target"]});
       }else if(group.label==="Cameras"){
         const camera=obs?.cameras.find(c=>c.name===id);
         Object.assign(device,{kind:"camera",imageAvailable:flag(camera?.imageAvailable),actions:["get_robot_camera"]});
@@ -50,6 +55,10 @@ export function deviceInventory(runtime:Workspace["runtime"],robot:string){
       }
     }
   }
+  if(access.profile)for(const camera of obs?.cameras??[]){
+    if(/^[a-zA-Z0-9_-]{1,64}$/.test(camera.name) && !(camera.name in devices))
+      devices[camera.name]={kind:"camera",connected:flag(camera.imageAvailable),imageAvailable:flag(camera.imageAvailable),actions:["get_robot_camera"]};
+  }
   return {fresh,devices};
 }
 
@@ -57,8 +66,9 @@ export function deviceContext(w:Workspace,robot:string){
   const {fresh,devices}=deviceInventory(w.runtime,robot);
   const all=Object.values(devices);
   const link=fresh?w.runtime.connection:undefined;
+  const access=robotAccess(w.runtime.connection?.observation?.telemetry.capabilities,link?.hostControl,fresh);
   const summary={robot_id:robot,identity:robotIdentity(w.active),fresh,
-    hardware:{total:all.length,connected:all.filter(d=>d.connected===true).length,unknown:all.filter(d=>d.connected===null).length},
+    hardware:{...(access.profile || access.invalid ? {parts:Object.fromEntries(access.parts.map(p=>[p,access.status(p)]))}:{}),total:all.length,connected:all.filter(d=>d.connected===true).length,unknown:all.filter(d=>d.connected===null).length},
     actionsEnabled:flag(link?.hostControl?.actions_enabled),
     speed:["slow","medium","fast"][w.studio.speedControl.current?.level??1]};
   return {robotId:robot,devices,state:{...summary,
