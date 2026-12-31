@@ -10,7 +10,7 @@ type Preview = {
   observedAt: number;
   frameId?: string;
   unchanged?: boolean;
-  jpeg?: Blob;
+  jpeg?: Uint8Array<ArrayBuffer>;
   jpegBase64?: string;
 };
 
@@ -42,7 +42,8 @@ export function parsePreview(packet: ArrayBuffer, camera: string, known?: string
   if (frame.length < 4 || frame.length > 1024 * 1024 ||
       frame[0] !== 255 || frame[1] !== 216 || frame.at(-2) !== 255 || frame.at(-1) !== 217)
     throw new Error("Invalid preview JPEG.");
-  return {...metadata, jpeg: new Blob([frame], {type: "image/jpeg"})};
+  // Keep the bounded IPC subview. Only the image fallback needs a Blob.
+  return {...metadata, jpeg: frame};
 }
 
 // Cache only the desktop capability. No socket token or image is shared.

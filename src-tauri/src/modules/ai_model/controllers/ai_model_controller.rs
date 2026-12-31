@@ -110,7 +110,7 @@ pub async fn sync_ai_models_from_cache(app_handle: AppHandle) -> Result<AiModelS
 //-------------------------------------------------------------------------//
 #[tauri::command]
 pub fn get_ai_model_cache_path() -> Result<String, String> {
-    let path = DirectoryService::get_lerobot_ai_models_path()?;
+    let path = DirectoryService::get_ai_models_path()?;
     Ok(path.to_string_lossy().to_string())
 }
 

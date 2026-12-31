@@ -54,7 +54,6 @@ export function Teleoperator({
     id,
     available,
     connection,
-    installed,
     gesturesMode,
     chooseGestures,
 }: {
@@ -63,7 +62,6 @@ export function Teleoperator({
     id: string;
     available: boolean;
     connection?: RobotConnection | null;
-    installed: boolean;
 }) {
     const [status, setStatus] = useState<Status>();
     const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
@@ -229,7 +227,7 @@ export function Teleoperator({
             const next = await request(id, 'arm', {
                 nonce: ticket,
                 gestures: gestures.trim().replace(/\s+/g, ' '),
-                record: installed && record,
+                record,
                 delegate,
             });
             if (ticket !== nonce.current) {
@@ -330,7 +328,7 @@ export function Teleoperator({
                 >
                     <Camera size={24} />
                     <h3>Optional AI gestures</h3>
-                    <p>Astra gestures use an OpenAI API key. Manual controls and USB leaders work without one.</p>
+                    <p>Astra gestures use an OpenAI API key. Manual controls work without one.</p>
                     <div className="operator-row">
                         <input
                             type="password"
@@ -379,13 +377,12 @@ export function Teleoperator({
                             <label>
                                 <input
                                     type="checkbox"
-                                    disabled={armed || busy || !installed}
-                                    checked={record && installed}
+                                    disabled={armed || busy}
+                                    checked={record}
                                     onChange={(e) => setRecord(e.target.checked)}
                                 />{' '}
                                 Record locally · LeRobot v3
                             </label>
-                            {!installed && <p>Install LeRobot in Packages to record.</p>}
                             <label>
                                 <input
                                     type="checkbox"

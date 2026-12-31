@@ -6,9 +6,7 @@
 
 Setup prepares the desktop shell by default. It validates platform build tools,
 installs frontend dependencies, and creates `.env` from `.env.example` if missing.
-It does not fetch robot submodules or install ML dependencies. Add
-`--with-lerobot` for robotics development or `--with-dataset-sync` for that optional
-private integration. Add `--launch` to start the app after successful setup.
+Setup checks uv for the connector worker. Use `--launch` to start the app after setup.
 
 `bun run dev` previews the frontend. Native IPC, LAN discovery, and package
 installation require Tauri. The packaged app is a static frontend and native Rust
@@ -89,8 +87,7 @@ The desktop keeps the provider login local. The build uses `VULCAN_APP_ORIGIN`
 and website access services before testing linked devices.
 
 **Discover robots** scans the desktop LAN using the existing Sourccey discovery
-protocol and combines observations with paired bridges. No LeRobot installation
-is needed for discovery. Open **Controls** for cameras, LiDAR, and manual
+protocol and combines observations with paired bridges. Open **Controls** for cameras, LiDAR, and manual
 driving. The default speed is **Medium** (0.9). **Enable** and **Disable** control
 manual input. To clear the displayed log history, open **Robot logs** and select
 **Clear**. New entries still appear and the robot retains its logs.
@@ -101,7 +98,7 @@ connection continues monitoring robot state for driving and safety.
 
 Connecting a robot verifies both its advertised command and observation sockets.
 A small embedded Python worker speaks the Sourccey wire protocol directly; it uses
-only pyzmq and protobuf and does not import LeRobot or install ML dependencies.
+only pyzmq and protobuf.
 The first connection can prepare this transport environment with bundled uv and
 Python 3.12. `SOURCCEY_ROBOT_PYTHON` can select an existing compatible Python for
 development. The worker/protocol source lives in `scripts/robot_bridge`. See
@@ -128,6 +125,12 @@ require a fresh full-size image.
 On supported Kiosks, Studio waits for a new camera sample and requests the
 next one after finishing the current image. Hidden tiles stop requesting
 frames. Older hosts and browser previews keep their existing timed updates.
+
+On compatible WebViews, the native feed uses WebCodecs to decode JPEGs and
+a shared WebGL 2 surface to present them. JPEG decoding may still run on the
+CPU. Studio uses the standard image viewer when acceleration is unavailable
+or the graphics context is lost. Pausing the last feed releases the shared
+graphics resources.
 
 Open **Controls → Camera performance** while a live preview is visible.
 The panel samples once per second and keeps the last five intervals.
@@ -161,6 +164,23 @@ bun test tests/frontend/preview-metrics.test.ts
 Remove-Item Env:VULCAN_BENCH_PREVIEW
 ```
 
+To check JPEG buffer reuse, run the two Rust benchmarks separately. Each
+feeds 500 batches of five changing JPEG payloads through the native receiver,
+cache and binary reply builder. The test checks that the first two frames per
+camera allocate storage and the remaining 2,490 reuse it. The large case uses
+256 KiB per frame, the upper limit for a retained spare. Neither test measures
+camera capture, network transport or display time.
+
+```sh
+cargo test --locked --manifest-path src-tauri/Cargo.toml --bin VulcanStudio benchmark_jpeg_reuse_small -- --ignored --nocapture
+cargo test --locked --manifest-path src-tauri/Cargo.toml --bin VulcanStudio benchmark_jpeg_reuse_large -- --ignored --nocapture
+```
+
+Run `bun run test:camera-renderer` to check color, orientation, resizing, skips,
+context loss and fallback in Chromium. This test can exercise the WebGL path
+on a software renderer. For customer hardware, check the active graphics
+driver and compare capture-to-display estimates in the same scene.
+
 ### Camera teleoperation
 
 Connect a LAN robot and open **Controls → Teleoperator → Camera teleoperator**.
@@ -185,7 +205,13 @@ the key in memory until **Disconnect AI** or app exit. Chat settings stay unchan
    Sessions end after five minutes. Keep the robot clear of people and obstacles
    and keep the hardware stop accessible. Gesture recognition can make mistakes.
 
-Recording needs the optional LeRobot package. Each session produces a local
+Studio stores settings, robot configuration and model downloads under
+`~/.cache/vulcan-studio`. Files in older runtime folders remain untouched.
+
+### Local datasets
+
+On first export, uv may need network access to prepare NumPy, Pillow and
+PyArrow. Studio writes one local
 LeRobot v3 episode under `~/.cache/huggingface/lerobot/vulcan-studio/camera-*`.
 The target rate is 4 Hz. `elapsed_seconds` records actual sample times. The
 action vector uses sent targets with stationary base values and observed joint
@@ -193,16 +219,7 @@ positions on hold frames. It describes commands, not measured outcomes.
 The app buffers samples in memory and finalizes on stop or normal exit.
 Force-quitting can lose unfinished data. No dataset is published to the Hub.
 
-### LeRobot operations
-
-The optional LeRobot package unlocks calibrated leader-arm teleop, dataset episode
-replay, and bounded AI policy inference. Both the UI and Rust runtime enforce the
-package requirement and require host-advertised expiring commands and stop support. LeRobot currently uses the standard robot command/observation
-ports 5555/5556; the built-in manual transport respects other advertised ports.
-Dataset/model refresh populates local choices. Teleop keyboard input expires after
-350 ms and is released on blur/close. Stop checks the managed process tree, retries
-remain possible after a failed stop, and loss of observations stops active LeRobot
-processes. App exit also stops tracked LeRobot execution.
+### Agent access
 
 Built-in chat receives a temporary read-only MCP credential limited to
 12 calls per turn. It can list bridges, discover robots and read status
@@ -227,14 +244,9 @@ See [App tools, API and MCP](app-tools.md) for the complete integration contract
 
 Open **Settings → Packages**. The versioned catalog at
 [packages/catalog.json](../packages/catalog.json) defines package slots and supported
-platforms:
+platforms.
 
-- **LeRobot:** explicit installation using the desktop runtime installer, with
-  progress, diagnostics, repair/removal, and local release versions. Add the AI
-  engine separately, then review and download public Hugging Face policy models
-  with pinned revisions, integrity checks, cancellation, and resumable retries.
-  Downloaded models appear in the policy picker and chat tools; they never start
-  execution automatically. Existing modules are detected.
+- **Whisper Base** provides optional local CPU dictation on Windows x64.
 - **Sourccey SLAM:** connect its existing local service, open the map viewer, and
   let owner chat read tracking and map status. The SLAM runtime is managed separately.
 
@@ -253,6 +265,7 @@ bun run build
 bun run test
 bun run test:setup
 bun run test:workspace-ui
+bun run test:camera-renderer
 bun run test:robot-bridge
 bun run test:rust
 ```
@@ -264,7 +277,7 @@ relay, provider adapters, execution arguments/scopes, package allowlist, checked
 process termination, and existing desktop services. The robot-bridge suite exercises
 a local simulated host, including observations, camera bytes, stale-link rejection,
 legacy compatibility, command expiry, joint steps, and stopping. Hardware-specific
-teleoperation and actual policy execution still need validation on a robot.
+camera and teleoperation behavior still need validation on a robot.
 
 On Linux, `bun run test:desktop-ui` checks the real compiled Tauri webview and
 native IPC, including hydration, package listing, AI connection status, the
@@ -282,10 +295,8 @@ binary. This suite opens its own native window, saves a screenshot to the system
 temporary directory, and closes the test window. It does not install optional
 packages or send movement commands.
 
-For LeRobot recording development, `bun run test:recording` uses the optional
-runtime prepared with `--with-lerobot`. Recording adapters remain under
-`scripts/vr_recording`. Native robot commands require a robot and platform serial
-permissions (for example, Linux `dialout` membership).
+Run `bun run test:recording` to verify the headset protocol and round-trip a
+camera recording through Parquet in an isolated Python environment.
 
 Build individually on each native OS with `bun run build:windows`,
 `bun run build:macos`, or `bun run build:linux`. Add `--check` for signing

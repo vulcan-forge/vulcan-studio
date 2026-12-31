@@ -10,7 +10,7 @@ export type RobotConnection = {
   control?: { active: boolean; operation: string | null };
   observation?: { state: Record<string, number>; cameras: { name: string; imageAvailable: boolean; jpegBytes: number }[]; telemetry: Record<string, unknown>; packetBytes: number };
 };
-export type RobotSnapshot = { robotId: string; connection: RobotConnection | null; lerobotInstalled: boolean; executionTransport: boolean; activeOperation: string | null; actions: RobotEvent[]; events: RobotEvent[] };
+export type RobotSnapshot = { robotId: string; connection: RobotConnection | null; executionTransport: boolean; activeOperation: string | null; actions: RobotEvent[]; events: RobotEvent[] };
 export async function robotTool<T = unknown>(robotId: string, name: string, args: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
   const { ok, data } = await robotToolRequest({ name, arguments: { ...args, robot_id: robotId } }, signal);
   const error = (data as { error?: string } | null)?.error;

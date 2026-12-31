@@ -40,7 +40,7 @@ export default function OnboardingPage() {
     const finishOnboarding = async () => {
         try {
             await savePreferences.mutateAsync(choices);
-            safeNavigate(router, '/desktop/setup/');
+            safeNavigate(router, '/desktop/');
         } catch (saveError) {
             console.error('Failed to finish onboarding:', saveError);
         }

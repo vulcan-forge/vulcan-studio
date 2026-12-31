@@ -11,7 +11,7 @@ export const BASE_DATASET_KEY = 'dataset';
 //----------------------------------------------------------------------------
 export const useGetAllDatasets = (pageSize: number = 30, enabled = true) =>
     useInfiniteQuery({
-        queryKey: [BASE_DATASET_KEY, 'infinite', 'lerobot', pageSize],
+        queryKey: [BASE_DATASET_KEY, 'infinite', 'datasets', pageSize],
         queryFn: async ({ pageParam }) => {
             if (!enabled) return null;
 
@@ -40,7 +40,7 @@ export const useGetAllDatasets = (pageSize: number = 30, enabled = true) =>
 
 export const useGetDatasets = (nickname: string, pageSize: number = 30, enabled = true) =>
     useInfiniteQuery({
-        queryKey: [BASE_DATASET_KEY, 'infinite', 'lerobot', nickname, pageSize],
+        queryKey: [BASE_DATASET_KEY, 'infinite', 'datasets', nickname, pageSize],
         queryFn: async ({ pageParam }) => {
             if (!enabled) return null;
 

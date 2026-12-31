@@ -2,24 +2,6 @@
   "schemaVersion": 2,
   "packages": [
     {
-      "id": "lerobot",
-      "name": "LeRobot",
-      "description": "Teleoperation, recording, replay, and AI policies.",
-      "platforms": [
-        "linux",
-        "macos",
-        "windows"
-      ],
-      "driver": "lerobot",
-      "module": "lerobot-vulcan",
-      "contentTypes": [
-        "policy"
-      ],
-      "requiresApp": "0.1.4",
-      "installTarget": "desktop",
-      "integration": "runtime"
-    },
-    {
       "id": "slam",
       "name": "Sourccey SLAM",
       "description": "Local LiDAR mapping, saved maps and route previews.",

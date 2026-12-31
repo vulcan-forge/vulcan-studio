@@ -1,24 +1,13 @@
 'use client';
 
+import Link from 'next/link';
 import { Spinner } from '@/components/Elements/Spinner';
 import { RemoteConfigSection } from '@/components/PageComponents/Robots/Config/RemoteConfigSection';
 import { RobotLayout } from '@/components/PageComponents/Robots/RobotLayout';
 import { useSelectedOwnedRobot } from '@/hooks/Models/OwnedRobot/owned-robot.hook';
-import { useGetContent } from '@/hooks/Components/OwnedRobots/owned-robots.hook';
-import { RobotOperationsWorkspace } from '@/components/PageComponents/Robots/Operations/RobotOperationsWorkspace';
 
 export const RobotDetailsPage = () => {
     const { data: ownedRobot } = useSelectedOwnedRobot();
-    const { data: content } = useGetContent();
-    const activeContent = (content as string) ?? 'teleoperate';
-    const showConfigContent = activeContent === 'config' || activeContent === 'calibration';
-    const showOperationsWorkspace =
-        activeContent === 'overview' ||
-        activeContent === 'teleoperate' ||
-        activeContent === 'recording' ||
-        activeContent === 'replay' ||
-        activeContent === 'rollout';
-    const workspaceContent = activeContent === 'overview' ? 'teleoperate' : activeContent;
 
     if (!ownedRobot) {
         return (
@@ -30,18 +19,13 @@ export const RobotDetailsPage = () => {
 
     return (
         <RobotLayout ownedRobot={ownedRobot}>
-            {showOperationsWorkspace && <RobotOperationsWorkspace ownedRobot={ownedRobot} activeContent={workspaceContent} />}
-            {showConfigContent && (
-                <div className="flex h-full w-full flex-col space-y-4 overflow-y-auto p-4">
-                    <RemoteConfigSection
-                        ownedRobot={ownedRobot}
-                        embedded={true}
-                        showHeader={false}
-                        isOpen={true}
-                        focusSection={activeContent === 'calibration' ? 'calibration' : undefined}
-                    />
-                </div>
-            )}
+            <div className="flex h-full w-full flex-col space-y-4 overflow-y-auto p-4">
+                <p className="text-sm text-slate-300">
+                    Use Sourccey Kiosk to calibrate the robot and choose shared parts. For live controls,{' '}
+                    <Link className="text-amber-300 underline" href="/desktop/">open Studio</Link> and select the robot in Discover.
+                </p>
+                <RemoteConfigSection ownedRobot={ownedRobot} />
+            </div>
         </RobotLayout>
     );
 };

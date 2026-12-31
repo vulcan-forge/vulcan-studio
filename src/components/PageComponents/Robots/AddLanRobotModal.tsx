@@ -19,8 +19,6 @@ type AddLanRobotModalProps = {
 const DEFAULT_DRAFT: LanRobotDraft = {
     nickname: 'sourccey-001',
     host: '',
-    leftArmPort: '',
-    rightArmPort: '',
 };
 
 export const AddLanRobotModal = ({ existingNicknames, initialDraft, isOpen, onClose, onSuccess }: AddLanRobotModalProps) => {
@@ -62,7 +60,7 @@ export const AddLanRobotModal = ({ existingNicknames, initialDraft, isOpen, onCl
         try {
             await saveLanRobotDraft(normalized);
 
-            toast.success('LAN robot added. You can teleoperate it from this desktop now.', {
+            toast.success('LAN robot added.', {
                 ...toastSuccessDefaults,
             });
             onClose();
@@ -78,7 +76,7 @@ export const AddLanRobotModal = ({ existingNicknames, initialDraft, isOpen, onCl
     return (
         <GeneralModal isOpen={isOpen} onClose={() => !isSubmitting && onClose()} title="Add LAN Robot" size="md">
             <div className="rounded-lg border border-slate-700/70 bg-slate-900/60 p-4 text-sm text-slate-300">
-                Add a robot directly on this desktop for LAN teleoperation.
+                Save a robot on your local network.
             </div>
             {initialDraft?.host ? (
                 <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-4 text-sm text-emerald-100">
@@ -114,7 +112,7 @@ export const AddLanRobotModal = ({ existingNicknames, initialDraft, isOpen, onCl
 
                 <div className="rounded-lg border border-slate-700/60 bg-slate-950/40 px-3 py-3 text-xs text-slate-400">
                     Robot model: <span className="font-semibold text-slate-200">Sourccey</span>
-                    <div className="mt-1">Teleop arm ports will be requested the first time you open teleoperate for this robot.</div>
+                    <div className="mt-1">Set up and calibrate the robot in Sourccey Kiosk.</div>
                 </div>
 
                 {validationErrors.length > 0 && (

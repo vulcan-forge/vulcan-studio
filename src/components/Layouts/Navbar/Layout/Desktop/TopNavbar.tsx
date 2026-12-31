@@ -3,17 +3,14 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useLerobotUpdateStatus } from '@/hooks/System/lerobot-update.hook';
 import { useDesktopAppInstallProgress, useDesktopAppUpdateStatus } from '@/hooks/System/desktop-app-update.hook';
 import { useDesktopEnvironmentSettings } from '@/hooks/System/desktop-environment.hook';
-import { useDesktopSetupProgress } from '@/hooks/System/desktop-setup-progress.hook';
 import { LinkButton } from '@/components/Elements/Link/LinkButton';
 import { useAuthSession } from '@/hooks/Auth/auth-session.hook';
 import { usePathname } from 'next/navigation';
 import { toast } from 'react-toastify';
 import { toastErrorDefaults, toastInfoDefaults, toastSuccessDefaults } from '@/utils/toast/toast-utils';
 import { installAvailableDesktopUpdate } from '@/utils/updater/updater';
-import { isLerobotRuntimeUpdateAvailable } from '@/utils/updater/lerobot-runtime';
 import { AI_MODEL_KEY, useAiModelDownloadStatus, useCancelAiModelDownload } from '@/hooks/Models/AIModel/ai-model.hook';
 import { queryClient } from '@/hooks/default';
 import { FaDownload, FaStop } from 'react-icons/fa';
@@ -22,11 +19,9 @@ const DISMISSED_VERSION_KEY = 'desktop_app_update_dismissed_version';
 const SEEN_VERSION_KEY = 'desktop_app_update_seen_version';
 
 export const DesktopTopNavbar = () => {
-    const { data: lerobotStatus } = useLerobotUpdateStatus();
     const { data: desktopAppUpdateStatus, refetch: refetchDesktopAppUpdateStatus } = useDesktopAppUpdateStatus();
     const { data: desktopEnvironmentSettings } = useDesktopEnvironmentSettings();
     const appInstallProgress = useDesktopAppInstallProgress();
-    const { data: runtimeProgress } = useDesktopSetupProgress();
     const { data: authSession } = useAuthSession();
     const { data: modelDownload } = useAiModelDownloadStatus();
     const { mutateAsync: cancelModelDownload, isPending: isCancellingModelDownload } = useCancelAiModelDownload();
@@ -63,7 +58,6 @@ export const DesktopTopNavbar = () => {
         }
     };
 
-    const needsRuntimeUpdate = isLerobotRuntimeUpdateAvailable(lerobotStatus);
     const targetVersion = desktopAppUpdateStatus?.targetVersion ?? null;
     const isForceUpdate = desktopAppUpdateStatus?.force === true;
     const hasAppUpdate = Boolean(desktopAppUpdateStatus?.updateAvailable) && Boolean(targetVersion);
@@ -137,7 +131,7 @@ export const DesktopTopNavbar = () => {
     };
 
     const installUpdate = async () => {
-        if (!targetVersion || appInstallProgress.running || runtimeProgress?.running) {
+        if (!targetVersion || appInstallProgress.running) {
             return;
         }
         try {
@@ -150,7 +144,6 @@ export const DesktopTopNavbar = () => {
     const isAuthenticated = Boolean(authSession?.isAuthenticated && authSession?.accountId);
     const isAccountPage = pathname?.startsWith('/desktop/account');
     const environmentBadgeLabel = desktopEnvironmentSettings?.badgeLabel ?? null;
-    const showRuntimeUpdateButton = needsRuntimeUpdate || Boolean(runtimeProgress?.running);
     return (
         <nav className="relative z-80 flex h-16 flex-col border-b border-slate-700 bg-slate-800 backdrop-blur-md">
             <div className="flex h-full items-center justify-between px-8">
@@ -226,7 +219,7 @@ export const DesktopTopNavbar = () => {
                                 <button
                                     type="button"
                                     onClick={() => void installUpdate()}
-                                    disabled={appInstallProgress.running || runtimeProgress?.running}
+                                    disabled={appInstallProgress.running}
                                     className="cursor-pointer px-4 py-2 text-sm font-semibold disabled:cursor-wait disabled:opacity-70"
                                 >
                                     {appInstallProgress.running
@@ -245,16 +238,6 @@ export const DesktopTopNavbar = () => {
                                     </button>
                                 )}
                             </div>
-                        )}
-
-                        {showRuntimeUpdateButton && (
-                            <LinkButton
-                                href="/desktop/setup"
-                                tooltip={lerobotStatus?.message || 'Open Desktop Updates to update the robot runtime.'}
-                                className="inline-flex cursor-pointer items-center justify-center rounded-lg border border-amber-400/70 bg-amber-500/10 px-4 py-2 text-sm font-semibold text-amber-200 transition hover:border-amber-300 hover:text-amber-100"
-                            >
-                                {runtimeProgress?.running ? `Runtime ~${runtimeProgress.percent}%` : 'Update Available'}
-                            </LinkButton>
                         )}
 
                         {/* <LinkButton

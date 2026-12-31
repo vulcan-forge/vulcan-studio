@@ -21,8 +21,8 @@ export function robotCommand(value: string) {
         .replace(/^(show( me)? |open |check |test |run )?(the )?/, '');
     const shortcuts: Record<string, string> = {
     "start robot": "drive", "start the robot": "drive", "enable actions": "drive",
-    "robot settings": "settings", "settings": "settings", "teleop": "drive",
-    "connect teleoperator": "drive", "find teleoperator": "drive",
+    "robot settings": "settings", "settings": "settings", "teleop": "teleoperator",
+    "connect teleoperator": "teleoperator", "find teleoperator": "teleoperator",
     "sensors": "cameras",
     "cameras and lidar": "cameras",
     "live view": "cameras",

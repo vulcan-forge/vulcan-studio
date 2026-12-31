@@ -32,10 +32,7 @@
             "identifier": "opener:allow-open-path",
             "allow": [
                 {
-                    "path": "$HOME/.cache/huggingface/lerobot/ai_models"
-                },
-                {
-                    "path": "$HOME/Desktop/Projects/Vulcan/sourccey-desktop/modules/lerobot-vulcan"
+                    "path": "$HOME/.cache/vulcan-studio/ai_models"
                 },
                 {
                     "path": "$HOME/Desktop/Projects/Vulcan/sourccey-desktop/modules"

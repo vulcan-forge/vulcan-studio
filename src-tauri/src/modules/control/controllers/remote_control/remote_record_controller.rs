@@ -1,9 +1,4 @@
-use crate::modules::control::services::remote_control::remote_record_service::{
-    RemoteRecordProcess, RemoteRecordService,
-};
 use serde::{Deserialize, Serialize};
-use tauri::command;
-use tauri::{AppHandle, Manager, State};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct RemoteRecordConfig {
@@ -56,55 +51,8 @@ impl VrRecordSettings {
     }
 }
 
-pub fn init_remote_record() -> RemoteRecordProcess {
-    RemoteRecordService::init_remote_record()
-}
 
-#[command]
-pub async fn start_remote_record(
-    app_handle: AppHandle,
-    state: State<'_, RemoteRecordProcess>,
-    config: RemoteRecordConfig,
-) -> Result<String, String> {
-    let db_manager = app_handle.state::<crate::database::connection::DatabaseManager>();
-    let db_connection = db_manager.get_connection().clone();
-    RemoteRecordService::start_record(app_handle, db_connection, &state, config).await
-}
-
-#[command]
-pub fn stop_remote_record(
-    app_handle: AppHandle,
-    state: State<RemoteRecordProcess>,
-    nickname: String,
-) -> Result<String, String> {
-    let db_manager = app_handle.state::<crate::database::connection::DatabaseManager>();
-    let db_connection = db_manager.get_connection().clone();
-    RemoteRecordService::stop_record(&app_handle, db_connection, &state, nickname)
-}
-
-#[command]
-pub fn begin_vr_record(
-    state: State<RemoteRecordProcess>,
-    nickname: String,
-    settings: VrRecordSettings,
-    requested_at_ms: Option<u64>,
-) -> Result<(), String> {
-    RemoteRecordService::begin_vr_record(&state, &nickname, &settings, requested_at_ms)
-}
-
-#[command]
-pub fn update_vr_record_settings(
-    state: State<RemoteRecordProcess>,
-    nickname: String,
-    settings: Option<VrRecordSettings>,
-) -> Result<(), String> {
-    RemoteRecordService::update_vr_record_settings(&state, &nickname, settings.as_ref())
-}
-
-#[command]
-pub fn stop_vr_capture(state: State<RemoteRecordProcess>, nickname: String) -> Result<(), String> {
-    RemoteRecordService::stop_vr_capture(&state, &nickname)
-}
+use tauri::command;
 
 #[command]
 pub fn get_recording_host_ip(remote_ip: String) -> Result<String, String> {

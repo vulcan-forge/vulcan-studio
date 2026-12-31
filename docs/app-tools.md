@@ -42,12 +42,10 @@ the UI; it does not expose the native service or Tauri IPC.
 
 Built-in chat uses the same dispatcher. Tools cover robot discovery/connection,
 capabilities, observations, cameras, action/event history, bounded movement, joint
-steps, release and stop. LeRobot adds teleop, replay and policy tools only when its
-runtime is installed; execution rechecks package availability. Observations and
-manual robot control do not require LeRobot.
+steps, release and stop. The camera teleoperator requires an operator to arm it
+in Studio before a delegated session can begin.
 
-Native app tools include package catalog/progress, LeRobot installation/repair/
-removal, reviewed model previews and downloads, cancellation/retry/removal, SLAM
+Native app tools include the package catalog, SLAM
 connection and map APIs, model connection inspection/default/refresh/disconnect,
 opening app panels, and signed desktop update check/download/install.
 Built-in agent sessions have a scoped tool catalog and can propose motion for review. Tools never retrieve

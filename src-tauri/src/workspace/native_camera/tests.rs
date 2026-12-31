@@ -268,3 +268,63 @@ async fn idle_releases_images_and_a_failed_route_does_not_spin() {
         .task
         .is_none());
 }
+
+#[tokio::test]
+async fn jpeg_spares_never_alias_a_reader_or_an_original() {
+    let link = fixture();
+    let publish = |sample, value, preview| {
+        let mut buffer = link.receive_buffer(0, 4096);
+        let bytes = Arc::get_mut(&mut buffer).unwrap();
+        bytes.clear();
+        bytes.resize(4096, value);
+        let address = bytes.as_ptr();
+        link.publish(0, sample, Instant::now(), 1., preview, buffer);
+        address
+    };
+    let first = publish(1, 10, false);
+    let second = publish(2, 20, false);
+    assert_ne!(first, second);
+    assert_eq!(publish(3, 30, false), first);
+    let held = link.state.lock().unwrap().feeds[0]
+        .original
+        .clone()
+        .unwrap();
+    let preview = publish(4, 40, true);
+    assert_eq!(preview, second);
+    let third = publish(5, 50, true);
+    assert_ne!(third, first);
+    let state = link.state.lock().unwrap();
+    assert_eq!(
+        state.feeds[0].original.as_ref().unwrap().jpeg.as_ptr(),
+        first
+    );
+    assert_eq!(state.feeds[0].latest.as_ref().unwrap().jpeg.as_ptr(), third);
+    drop(state);
+    for sample in 6..100 {
+        assert_ne!(publish(sample, sample as u8, false), first);
+    }
+    assert!(held.jpeg.iter().all(|&v| v == 30));
+    assert!(link.state.lock().unwrap().feeds[0].spare.is_some());
+    link.close();
+    assert!(link.state.lock().unwrap().feeds[0].spare.is_none());
+}
+
+#[tokio::test]
+async fn oversized_images_are_delivered_once_and_not_pooled() {
+    let link = fixture();
+    link.publish(0, 1, Instant::now(), 1., false, vec![1; MAX_SPARE + 1]);
+    let (info, bytes) = unpack(link.read(&request(NAMES[0])).await.unwrap());
+    assert_eq!(bytes.len(), MAX_SPARE + 1);
+    assert_eq!(info["frameId"].as_str().unwrap().len(), 32);
+    link.publish(0, 2, Instant::now(), 1., false, vec![2; 4096]);
+    assert!(link.state.lock().unwrap().feeds[0].spare.is_none());
+    link.publish(0, u64::MAX, Instant::now(), 1., false, vec![2; 4096]);
+    let (info, bytes) = unpack(link.read(&request(NAMES[0])).await.unwrap());
+    assert_eq!(info["sampleId"], u64::MAX.to_string());
+    assert_eq!(bytes, vec![2; 4096]);
+    assert!(link.state.lock().unwrap().feeds[0].spare.is_some());
+    link.state.lock().unwrap().feeds[0].demand = None;
+    assert_eq!(link.rates().as_deref(), Some("-"));
+    assert!(link.state.lock().unwrap().feeds[0].spare.is_none());
+    link.close();
+}

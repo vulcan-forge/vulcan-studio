@@ -262,7 +262,7 @@ impl AiModelService {
         // Use the same resolver as downloads and the "Open cache" action. Keeping
         // a second, platform-specific reconstruction here caused installed builds
         // to scan a different location as path handling evolved.
-        let cache_dir = DirectoryService::get_lerobot_ai_models_path().map_err(DbErr::Custom)?;
+        let cache_dir = DirectoryService::get_ai_models_path().map_err(DbErr::Custom)?;
         let model_dirs = list_model_dirs(&cache_dir);
 
         let mut existing = AiModelEntity::find().all(&self.connection).await?;
@@ -323,7 +323,9 @@ impl AiModelService {
 
         let mut removed = 0;
         for (path, model) in existing_by_path {
-            if seen_paths.contains(&path) {
+            // This scan only owns the current Studio cache. Keep models
+            // previously indexed in other directories available.
+            if !Path::new(&path).starts_with(&cache_dir) || seen_paths.contains(&path) {
                 continue;
             }
             if model.deleted_at.is_none() {
@@ -412,14 +414,14 @@ impl AiModelService {
             .map(|name| !name.trim().is_empty())
             .unwrap_or(false);
         let model_path = if use_custom_subdirectory {
-            DirectoryService::get_lerobot_ai_model_path(repo_id, &resolved_name)?
+            DirectoryService::get_ai_model_path(repo_id, &resolved_name)?
         } else {
-            DirectoryService::get_lerobot_ai_model_repository_path(repo_id)?
+            DirectoryService::get_ai_model_repository_path(repo_id)?
         };
         std::fs::create_dir_all(&model_path)
             .map_err(|e| format!("Failed to create model directory: {}", e))?;
 
-        let python_path = DirectoryService::get_python_path()?;
+        let uv = crate::services::setup::local_setup_service::LocalSetupService::resolve_uv_binary(&app_handle)?;
         let downloader_script = r#"
 import json
 import threading
@@ -598,7 +600,11 @@ finally:
         }
         let _ = app_handle.emit("ai-model-download-progress", Self::model_download_status());
 
-        let mut command = Command::new(python_path);
+        let mut command = Command::new(uv);
+        command.args([
+            "run", "--no-project", "--isolated", "--python", "3.12",
+            "--with", "huggingface-hub>=0.34,<1", "python",
+        ]);
         command
             .arg("-u")
             .arg("-c")
@@ -909,9 +915,9 @@ mod tests {
     #[test]
     fn download_destination_is_inside_the_sync_cache_path() {
         let cache_path =
-            DirectoryService::get_lerobot_ai_models_path().expect("model sync cache path");
+            DirectoryService::get_ai_models_path().expect("model sync cache path");
         let download_path =
-            DirectoryService::get_lerobot_ai_model_repository_path("vulcan/example-model")
+            DirectoryService::get_ai_model_repository_path("vulcan/example-model")
                 .expect("model download path");
 
         assert_eq!(

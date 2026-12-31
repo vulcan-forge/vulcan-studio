@@ -68,7 +68,7 @@ fn compact_context(snapshot: &Value) -> Value {
             )
         })
         .collect();
-    json!({"robotId":snapshot["robotId"],"fresh":fresh(snapshot).is_ok(),"connectionStatus":c["status"],"observationAgeSeconds":c["observationAgeSeconds"],"observationSequence":c["observationsReceived"],"protocolVersion":c["protocolVersion"],"state":obs["state"],"cameras":obs["cameras"],"capabilities":t["capabilities"],"control":t["control"],"sensorHealth":sensors,"lerobotInstalled":snapshot["lerobotInstalled"],"activeOperation":snapshot["activeOperation"],"note":"Receipt freshness does not establish synchronized camera capture or physical clearance. Missing values are unknown."})
+    json!({"robotId":snapshot["robotId"],"fresh":fresh(snapshot).is_ok(),"connectionStatus":c["status"],"observationAgeSeconds":c["observationAgeSeconds"],"observationSequence":c["observationsReceived"],"protocolVersion":c["protocolVersion"],"state":obs["state"],"cameras":obs["cameras"],"capabilities":t["capabilities"],"control":t["control"],"sensorHealth":sensors,"activeOperation":snapshot["activeOperation"],"note":"Receipt freshness does not establish synchronized camera capture or physical clearance. Missing values are unknown."})
 }
 pub async fn execute(
     workspace: &str,

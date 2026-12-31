@@ -28,24 +28,11 @@ shared_dir = project_root / "setup" / "shared"
 if str(shared_dir) not in sys.path:
     sys.path.insert(0, str(shared_dir))
 
-from setup.shared.setup_git import GitSetupManager  # type: ignore
 from setup.shared.setup_javascript import JavaScriptSetupManager  # type: ignore
 from setup.shared.setup_python import PythonSetupManager  # type: ignore
 from setup.shared.setup_rust import RustSetupManager  # type: ignore
 from setup.shared.setup_helper import wrap_command  # type: ignore
 from setup.shared.setup_javascript import get_bun_path  # type: ignore
-
-
-def _restore_modules_ownership(uid: int, gid: int) -> None:
-    """Return setup-managed module paths to the user who invoked sudo."""
-    modules_dir = project_root / "modules"
-    if not modules_dir.exists() or modules_dir.is_symlink():
-        return
-
-    os.chown(modules_dir, uid, gid, follow_symlinks=False)
-    for root, directories, files in os.walk(modules_dir, followlinks=False):
-        for name in [*directories, *files]:
-            os.chown(Path(root) / name, uid, gid, follow_symlinks=False)
 
 
 def rerun_as_invoking_user_if_needed() -> Optional[int]:
@@ -58,18 +45,8 @@ def rerun_as_invoking_user_if_needed() -> Optional[int]:
         return None
 
     sudo_user = os.environ.get("SUDO_USER")
-    sudo_uid = os.environ.get("SUDO_UID")
-    sudo_gid = os.environ.get("SUDO_GID")
-    if not sudo_user or sudo_user == "root" or not sudo_uid or not sudo_gid:
+    if not sudo_user or sudo_user == "root":
         return None
-
-    try:
-        uid = int(sudo_uid)
-        gid = int(sudo_gid)
-        _restore_modules_ownership(uid, gid)
-    except (OSError, ValueError) as exc:
-        print(f"[ERROR] Could not restore modules ownership for {sudo_user}: {exc}")
-        return 1
 
     print(
         f"[INFO] Setup was started with sudo; continuing as {sudo_user}. "
@@ -118,7 +95,6 @@ class DesktopDevSetupScript:
     }
 
     def __init__(self):
-        self.with_lerobot = False
         self.project_root = project_root
         self.errors: list[str] = []
         self.warnings: list[str] = []
@@ -132,11 +108,6 @@ class DesktopDevSetupScript:
         self.python_manager = PythonSetupManager(self.project_root, *callbacks)
         self.javascript_manager = JavaScriptSetupManager(self.project_root, *callbacks)
         self.rust_manager = RustSetupManager(self.project_root, *callbacks)
-        self.git_manager = GitSetupManager(
-            self.project_root,
-            *callbacks,
-            submodule_paths=[],
-        )
 
     def print_status(self, message: str, color: str = Colors.BLUE):
         print(f"{color}[INFO]{Colors.NC} {message}")
@@ -164,7 +135,6 @@ class DesktopDevSetupScript:
             for item in missing:
                 self.print_error(f"Missing project path: {item}")
             return False
-        (self.project_root / "modules").mkdir(parents=True, exist_ok=True)
         self.print_success("Project structure is correct")
         return True
 
@@ -172,7 +142,11 @@ class DesktopDevSetupScript:
         return self.python_manager.check_python_version()
 
     def check_git(self) -> bool:
-        return self.git_manager.check_git_installed()
+        if not shutil.which("git"):
+            self.print_error("Git is required. Install it from https://git-scm.com/")
+            return False
+        self.print_success("Git is installed")
+        return True
 
     def ensure_uv(self) -> bool:
         return self.python_manager.ensure_uv()
@@ -182,17 +156,6 @@ class DesktopDevSetupScript:
 
     def ensure_rust(self) -> bool:
         return self.rust_manager.ensure_rust()
-
-    def setup_git_submodules(self, use_https: bool = False) -> bool:
-        if self.git_manager.submodule_paths is not None:
-            self.print_status(
-                "Installing LeRobot; skipping optional lerobot-dataset-sync. "
-                "Use --with-dataset-sync to install it."
-            )
-        return self.git_manager.setup_git_submodules(use_https=use_https)
-
-    def setup_python_environment(self) -> bool:
-        return self.python_manager.setup_python_environment(desktop=True)
 
     def setup_bun_packages(self) -> bool:
         return self.javascript_manager.install_packages()
@@ -257,10 +220,6 @@ class DesktopDevSetupScript:
             self.print_error("Some Linux build dependencies are still unavailable")
             return False
         return True
-
-    def current_python_command(self) -> str:
-        """Return a friendly Python command name for rerun instructions."""
-        return Path(sys.executable).name or "python"
 
     def ensure_env_file(self) -> bool:
         """Create a local .env from .env.example when missing."""
@@ -386,72 +345,6 @@ class DesktopDevSetupScript:
         self.print_error("Install them with: xcode-select --install")
         return False
 
-    def check_macos_keyboard_permissions(self) -> bool:
-        """Warn and open macOS Accessibility settings when dev keyboard input is blocked."""
-        if self.system != "Darwin":
-            return True
-
-        venv_python = (
-            self.project_root
-            / "modules"
-            / "lerobot-vulcan"
-            / ".venv"
-            / "bin"
-            / "python"
-        )
-        if not venv_python.exists():
-            self.print_warning(
-                "Could not check macOS keyboard permissions because the LeRobot .venv Python was not found."
-            )
-            return False
-
-        try:
-            resolved_python = venv_python.resolve()
-        except OSError:
-            resolved_python = venv_python
-
-        trust_check = (
-            "from pynput import keyboard; "
-            "raise SystemExit(0 if getattr(keyboard.Listener, 'IS_TRUSTED', True) else 1)"
-        )
-        try:
-            result = subprocess.run(
-                [str(venv_python), "-c", trust_check],
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-        except OSError as exc:
-            self.print_warning(f"Could not check macOS keyboard permissions: {exc}")
-            return False
-
-        if result.returncode == 0:
-            self.print_success("macOS keyboard Accessibility permission is enabled")
-            return True
-
-        self.print_warning(
-            "macOS keyboard teleoperation permission is required. "
-            "In Privacy & Security > Accessibility, add and enable: "
-            f"{resolved_python}"
-        )
-        self.print_status(
-            "After granting permission, fully restart Sourccey Desktop and the terminal or IDE running dev mode."
-        )
-
-        try:
-            subprocess.run(
-                [
-                    "open",
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-                ],
-                check=False,
-            )
-            self.print_status("Opened macOS Accessibility settings.")
-        except OSError as exc:
-            self.print_warning(f"Could not open macOS Accessibility settings: {exc}")
-
-        return False
-
     def _find_windows_vswhere(self) -> Optional[Path]:
         """Locate vswhere.exe when available."""
         candidate_paths = [
@@ -558,7 +451,7 @@ class DesktopDevSetupScript:
                 self.print_status("You can now start developing with: bun run tauri dev")
             print()
 
-    def run(self, use_https: bool = False, launch: bool = False) -> bool:
+    def run(self, launch: bool = False) -> bool:
         """Run the desktop developer environment setup flow."""
         self.print_header("SOURCCEY DESKTOP DEV SETUP")
         self.print_header("CHECKING SYSTEM REQUIREMENTS")
@@ -573,7 +466,7 @@ class DesktopDevSetupScript:
             self.print_error("System requirements check failed.")
             return False
 
-        if self.with_lerobot and not self.ensure_uv():
+        if not self.ensure_uv():
             self.print_error("uv is required for Sourccey desktop setup.")
             self.print_error("Install uv from https://docs.astral.sh/uv/getting-started/installation/")
             self.print_error("Then run this script again.")
@@ -600,29 +493,6 @@ class DesktopDevSetupScript:
 
         self.print_header("SETTING UP PROJECT")
 
-        if self.with_lerobot:
-            if not self.setup_git_submodules(use_https=use_https):
-                self.print_error("Git submodule setup failed.")
-
-                if not use_https:
-                    self.print_error("")
-                    self.print_error("This might be due to SSH connectivity issues.")
-                    self.print_error("Try running setup with HTTPS instead:")
-                    self.print_error("")
-                    self.print_error(
-                        f"  {self.current_python_command()} setup/desktop/setup_dev.py --use-https"
-                    )
-                    self.print_error("")
-                    self.print_error("This will use HTTPS URLs instead of SSH for git operations.")
-                else:
-                    self.print_error("Git submodule setup failed even with HTTPS.")
-                    self.print_error("Check your internet connection and try again.")
-                return False
-
-            if not self.setup_python_environment():
-                self.print_error("Project setup failed.")
-                return False
-
         if not self.setup_bun_packages():
             self.print_error("Project setup failed.")
             return False
@@ -642,20 +512,9 @@ class DesktopDevSetupScript:
         return self.run_desktop_dev()
 
 
-def setup(
-    use_https: bool = False,
-    launch: bool = False,
-    with_dataset_sync: bool = False,
-    with_lerobot: bool = False,
-) -> bool:
-    """Convenience entrypoint for tests and other scripts."""
-    script = DesktopDevSetupScript()
-    script.with_lerobot = with_lerobot or with_dataset_sync
-    if script.with_lerobot:
-        script.git_manager.submodule_paths = ["modules/lerobot-vulcan"]
-    if with_dataset_sync:
-        script.git_manager.submodule_paths = None
-    return script.run(use_https=use_https, launch=launch)
+def setup(launch: bool = False) -> bool:
+    """Prepare Studio and optionally launch the Tauri development app."""
+    return DesktopDevSetupScript().run(launch=launch)
 
 
 def main() -> None:
@@ -665,38 +524,13 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description="Sourccey Desktop Dev Setup")
     parser.add_argument(
-        "--use-https",
-        action="store_true",
-        default=False,
-        help="Force HTTPS URLs instead of SSH for git operations",
-    )
-    parser.add_argument(
         "--launch",
         action="store_true",
         default=False,
         help="Launch Tauri dev mode after setup completes",
     )
-    parser.add_argument(
-        "--with-dataset-sync",
-        action="store_true",
-        default=False,
-        help="Also install the optional private lerobot-dataset-sync submodule",
-    )
-    parser.add_argument("--with-lerobot", action="store_true", help="Also prepare the optional LeRobot Python runtime")
     args = parser.parse_args()
-
-    script = DesktopDevSetupScript()
-    script.with_lerobot = args.with_lerobot or args.with_dataset_sync
-    if script.with_lerobot:
-        script.git_manager.submodule_paths = ["modules/lerobot-vulcan"]
-    if args.with_dataset_sync:
-        script.git_manager.submodule_paths = None
-
-    success = script.run(
-        use_https=args.use_https,
-        launch=args.launch,
-    )
-    if not success:
+    if not setup(launch=args.launch):
         sys.exit(1)
 
 

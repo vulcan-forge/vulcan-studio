@@ -92,7 +92,7 @@ of `python3` if that is how you run Python 3.
 ```sh
 bun run setup:check
 bun install --frozen-lockfile
-python3 setup/desktop/setup_dev.py --use-https
+python3 setup/desktop/setup_dev.py
 ```
 
 **Launch Studio** from the repository root. Use this same command on future runs.
@@ -129,7 +129,7 @@ readings are stale or missing. Don't move the robot or change any settings.
 
 - [Setup options and troubleshooting](docs/studio-guide.md#optional-setup-and-troubleshooting)
 - [Providers, local models, and discovery](docs/studio-guide.md#connections-and-discovery)
-- [Robot controls](docs/robot-control.md), [camera teleoperation](docs/studio-guide.md#camera-teleoperation), and [LeRobot](docs/studio-guide.md#lerobot-operations)
+- [Robot controls](docs/robot-control.md), [camera teleoperation](docs/studio-guide.md#camera-teleoperation), and [dataset export](docs/studio-guide.md#local-datasets)
 - [Agent tools, API, and MCP](docs/app-tools.md)
 - [Local development checks](docs/studio-guide.md#checks)
 - [Publishing a release](docs/desktop-releases.md) · [GitHub Releases](https://github.com/vulcan-forge/vulcan-studio/releases)

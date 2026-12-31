@@ -1,4 +1,4 @@
-//! A lightweight transport worker, independent of the optional LeRobot package.
+//! A lightweight transport worker for the Universal Robot Connector.
 use super::native_camera::Hub;
 use crate::services::setup::local_setup_service::LocalSetupService;
 use serde_json::{json, Value};

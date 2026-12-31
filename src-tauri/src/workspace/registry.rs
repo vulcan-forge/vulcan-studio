@@ -249,7 +249,7 @@ fn bridge_tools() -> Value {
 pub fn tools() -> Value {
     let mut definitions = bridge_tools().as_array().cloned().unwrap_or_default();
     definitions.extend(
-        super::execution::tools(false)
+        super::execution::tools()
             .into_iter()
             .filter(|t| t["annotations"]["readOnlyHint"] == true),
     );
@@ -259,9 +259,7 @@ pub fn tools() -> Value {
 pub async fn owner_tools() -> Value {
     let mut definitions = bridge_tools().as_array().cloned().unwrap_or_default();
     if let Some(tool) = crate::packages::slam::tool() { definitions.push(tool); }
-    definitions.extend(super::execution::tools(
-        super::execution::lerobot_installed().await,
-    ));
+    definitions.extend(super::execution::tools());
     definitions.extend_from_slice(super::app_tools::tools());
     definitions.extend(super::agent_surface::tools(true));
     definitions.extend_from_slice(super::harness::tools());
@@ -289,7 +287,7 @@ pub(super) fn connected_tools()->Vec<&'static str>{
 }
 fn proposal_schemas() -> &'static [Value] {
     static SCHEMAS: OnceLock<Vec<Value>> = OnceLock::new();
-    SCHEMAS.get_or_init(|| super::execution::tools(false).iter().chain(super::app_tools::tools())
+    SCHEMAS.get_or_init(|| super::execution::tools().iter().chain(super::app_tools::tools())
         .filter(|t|PROPOSALS.contains(&t["name"].as_str().unwrap_or_default()))
         .cloned()
         .map(|mut t|{
@@ -391,7 +389,7 @@ async fn tools_for_access(a:&Access)->Value {
         let list=definitions.as_array_mut().unwrap();
         if a.studio.is_some() && a.agent_robot.is_none() { list.clear(); }
         if native && a.agent_robot.is_some() {
-            list.extend(super::execution::tools(false).into_iter().filter(|t| {
+            list.extend(super::execution::tools().into_iter().filter(|t| {
                 let name = t["name"].as_str().unwrap_or_default();
                 name != "get_robot_camera" && SENSORS.contains(&name)
             }));
@@ -695,7 +693,7 @@ async fn dispatch(a: &Access, name: &str, args: &Value, native_token: Option<&st
     }
     if super::execution::is_tool(name) {
         if !can_control(a)
-            && (super::execution::is_mutating(name) || super::execution::requires_lerobot(name))
+            && super::execution::is_mutating(name)
         {
             return Err(error(StatusCode::FORBIDDEN,"Robot execution requires the desktop owner's session. This agent token is read-only."));
         }
@@ -1376,7 +1374,7 @@ mod tests {
         let value=run_tool(&a,"studio_controls",&request).await.unwrap();
         assert_eq!(value["executed"],false);
         assert_eq!(value["studioRequest"]["arguments"],request);
-        assert!(run_tool(&a,"install_package",&json!({})).await.is_err());
+        assert!(run_tool(&a,"stop_slam_package",&json!({})).await.is_err());
         assert!(run_tool(&a,"studio_controls",&json!({"action":"reset_arms","robot_id":"other"})).await.is_err());
         assert!(run_tool(&a,"drive_robot",&json!({"direction":"left","duration_ms":5000})).await.is_err());
         assert!(!a.control && !a.admin);
@@ -1681,20 +1679,8 @@ mod execution_tests {
         let observations = run_tool(&reader, "get_robot_observations", &json!({"robot_id":id}))
             .await
             .unwrap();
-        assert_eq!(observations["lerobotInstalled"], false);
         assert_eq!(observations["reportedRobot"]["name"], "Test robot");
-        assert!(run_tool(
-            &owner,
-            "start_lerobot_policy",
-            &json!({"robot_id":id,"model_path":"test/model","task":"fold"})
-        )
-        .await
-        .unwrap_err()
-        .1
-         .0["error"]
-            .as_str()
-            .unwrap()
-            .contains("Install the LeRobot"));
+        assert!(run_tool(&owner, "drive_robot", &json!({"robot_id":id,"direction":"forward"})).await.is_err());
         let actions = run_tool(&reader, "get_robot_actions", &json!({"robot_id":id}))
             .await
             .unwrap();
@@ -1718,7 +1704,7 @@ mod execution_tests {
     async fn new_tokens_default_to_full_tools_without_administration_and_read_only_is_explicit(){
         let Json(workspace)=new_workspace().await.unwrap();let owner_token=workspace["token"].as_str().unwrap();trust_native_owner(owner_token);
         let Json(full)=agent_token(auth(owner_token),Json(json!({}))).await.unwrap();assert_eq!(full["scope"],"workspace:control");let full_token=full["token"].as_str().unwrap();let full_access=access(full_token).unwrap();assert!(full_access.control);assert!(!full_access.admin);assert!(owner(&auth(full_token)).is_err());
-        let full_tools=tools_for_access(&full_access).await;assert!(full_tools.as_array().unwrap().iter().any(|t|t["name"]=="install_package"));assert!(full_tools.as_array().unwrap().iter().any(|t|t["name"]=="drive_robot"));
+        let full_tools=tools_for_access(&full_access).await;assert!(full_tools.as_array().unwrap().iter().any(|t|t["name"]=="stop_slam_package"));assert!(full_tools.as_array().unwrap().iter().any(|t|t["name"]=="drive_robot"));
         let Json(read)=agent_token(auth(owner_token),Json(json!({"scope":"robots:read"}))).await.unwrap();let reader=access(read["token"].as_str().unwrap()).unwrap();let read_tools=tools_for_access(&reader).await;
         assert!(read_tools.as_array().unwrap().iter().any(|t|t["name"]=="get_camera_teleop"));
         for name in ["start_camera_teleop","stop_camera_teleop"] {
@@ -1726,9 +1712,9 @@ mod execution_tests {
             assert!(!read_tools.as_array().unwrap().iter().any(|t|t["name"]==name));
             assert_eq!(run_tool(&reader,name,&json!({"robot_id":"test"})).await.unwrap_err().0,StatusCode::FORBIDDEN);
         }
-        for name in ["install_package","desktop_update","drive_robot","release_robot"] {assert!(!read_tools.as_array().unwrap().iter().any(|t|t["name"]==name));}
-        assert_eq!(run_tool(&reader,"install_package",&json!({"package_id":"lerobot","action":"install"})).await.unwrap_err().0,StatusCode::FORBIDDEN);
-        let Json(other)=new_workspace().await.unwrap();let outsider=access(other["token"].as_str().unwrap()).unwrap();assert_eq!(run_tool(&outsider,"install_package",&json!({"package_id":"lerobot","action":"install"})).await.unwrap_err().0,StatusCode::FORBIDDEN);
+        for name in ["desktop_update","drive_robot","release_robot"] {assert!(!read_tools.as_array().unwrap().iter().any(|t|t["name"]==name));}
+        assert_eq!(run_tool(&reader,"stop_slam_package",&json!({})).await.unwrap_err().0,StatusCode::FORBIDDEN);
+        let Json(other)=new_workspace().await.unwrap();let outsider=access(other["token"].as_str().unwrap()).unwrap();assert_eq!(run_tool(&outsider,"stop_slam_package",&json!({})).await.unwrap_err().0,StatusCode::FORBIDDEN);
         let _ = revoke_agents(auth(owner_token)).await.unwrap();assert!(access(full_token).is_err());assert!(access(owner_token).is_ok());
     }
 }

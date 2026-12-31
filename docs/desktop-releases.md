@@ -164,7 +164,7 @@ signature. Errors allow a retry. Re-checks and failed re-downloads clear stale r
 state. The legacy desktop update UI also uses the same native command, so it cannot
 bypass installation guards.
 
-Installation refuses active robot controllers or LeRobot operations and blocks new
+Installation refuses active camera teleoperation or dataset export and blocks new
 operations until installation finishes. Windows uses Tauri's passive installer;
 macOS replaces the app and restarts; Linux selects the corresponding Debian or
 AppImage target. Debian package updates may request administrator authorization.

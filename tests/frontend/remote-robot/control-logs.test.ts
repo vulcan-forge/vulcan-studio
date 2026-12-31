@@ -11,15 +11,15 @@ describe('appendCondensedLogs', () => {
 
     it('preserves distinct log lines around repeated ones', () => {
         expect(
-            appendCondensedLogs(['[robot-1] Command: uv run lerobot-teleoperate'], ['[robot-1] waiting', '[robot-1] waiting', '[robot-1] ready'])
+            appendCondensedLogs(['[robot-1] Command: studio connect'], ['[robot-1] waiting', '[robot-1] waiting', '[robot-1] ready'])
         ).toEqual([
-            '[robot-1] Command: uv run lerobot-teleoperate',
+            '[robot-1] Command: studio connect',
             '[robot-1] waiting [repeated x2]',
             '[robot-1] ready',
         ]);
     });
 
-    it('strips terminal cursor-control sequences from teleop output', () => {
-        expect(sanitizeLogLine('\u001b[10A[robot-1] Teleop loop time: 33.3ms (30 Hz)\r')).toBe('[robot-1] Teleop loop time: 33.3ms (30 Hz)');
+    it('strips terminal cursor-control sequences from command output', () => {
+        expect(sanitizeLogLine('\u001b[10A[robot-1] Frame time: 33.3ms (30 Hz)\r')).toBe('[robot-1] Frame time: 33.3ms (30 Hz)');
     });
 });

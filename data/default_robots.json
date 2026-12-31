@@ -7,7 +7,7 @@
         "short_description": "A low cost, 3D-printed robot arm!",
         "image": "https://sourccey-staging.nyc3.cdn.digitaloceanspaces.com/robot/images/844d5a3f-fd05-48f2-920a-937275481c69.png",
         "robot_type": "so100_follower",
-        "github_url": "https://github.com/huggingface/lerobot",
+        "github_url": "https://github.com/TheRobotStudio/SO-ARM100",
         "created_at": "2025-10-09T00:00:00.000Z",
         "updated_at": "2025-10-09T00:00:00.000Z",
         "deleted_at": null
@@ -20,7 +20,7 @@
         "short_description": "An adorable robot helper!",
         "image": "",
         "robot_type": "sourccey",
-        "github_url": "https://github.com/huggingface/lerobot",
+        "github_url": "https://github.com/vulcan-forge/sourccey-kiosk",
         "created_at": "2025-10-09T00:00:00.000Z",
         "updated_at": "2025-10-09T00:00:00.000Z",
         "deleted_at": null

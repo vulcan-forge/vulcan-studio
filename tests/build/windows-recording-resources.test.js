@@ -14,7 +14,6 @@ for (const platform of ['windows','macos','linux']) describe(`${platform} record
         for (const filename of [
             '__init__.py',
             'runner.py',
-            'standard_runner.py',
             'naming.py',
             'teleoperator.py',
             'vulcan_vr.proto',

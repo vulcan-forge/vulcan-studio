@@ -32,33 +32,6 @@ pub struct DiscoveryReport {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UploadJob {
-    pub id: String,
-    pub source_path: String,
-    pub repo_id: String,
-    pub revision: String,
-    pub state: String,
-    pub created_at: String,
-    pub updated_at: String,
-    pub started_at: Option<String>,
-    pub completed_at: Option<String>,
-    pub attempt_count: u64,
-    pub next_attempt_at: Option<f64>,
-    pub files_total: Option<u64>,
-    pub bytes_total: Option<u64>,
-    pub remote_url: Option<String>,
-    pub last_error: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct JobsReport {
-    pub protocol_version: u32,
-    pub jobs: Vec<UploadJob>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct DatasetSyncIdentity {
     pub installation_id: String,
     pub customer_id: Option<String>,

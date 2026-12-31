@@ -332,7 +332,7 @@ def pair():
         host.close()
 
 
-def test_observations_camera_and_sensors_work_without_lerobot(pair):
+def test_observations_camera_and_sensors_use_connector_transport(pair):
     host, worker = pair
     status = worker.request("status")["data"]["connections"][0]
     assert status["status"] == "connected"

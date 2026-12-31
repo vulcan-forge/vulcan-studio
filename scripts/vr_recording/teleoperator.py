@@ -1,4 +1,4 @@
-"""VR headset transport owned by Vulcan Studio, not by LeRobot."""
+"""VR headset transport for Vulcan Studio."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ class VRHeadsetConfig:
 
 
 class VRHeadset:
-    """Translate the desktop/headset protocol into ordinary LeRobot actions."""
+    """Translate the desktop/headset protocol into robot actions."""
 
     timing_gap_s = 0.35
 

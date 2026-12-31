@@ -1,26 +1,21 @@
 use crate::modules::dataset_sync::types::{
     DatasetSyncIdentity, DiscoveryReport, InstallationRegistrationRequest,
-    InstallationRegistrationResponse, JobsReport, MetadataTransmissionReport,
-    PresignMetadataRequest, PresignedUpload, QueueDatasetMetadataRequest, QueuedDatasetMetadata,
+    InstallationRegistrationResponse, MetadataTransmissionReport, PresignMetadataRequest,
+    PresignedUpload, QueueDatasetMetadataRequest, QueuedDatasetMetadata,
 };
 use crate::modules::settings::services::desktop_environment::desktop_environment_service::DesktopEnvironmentService;
 use crate::modules::settings::services::privacy_service::PrivacyService;
 use crate::services::directory::directory_service::DirectoryService;
-use crate::utils::windows_process::configure_std_command;
 use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TryGetable};
-use serde::de::DeserializeOwned;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 use uuid::Uuid;
 
 const PROTOCOL_VERSION: u32 = 1;
-const STDERR_LIMIT: usize = 4096;
 
 pub struct UploadService;
 
@@ -95,7 +90,7 @@ impl UploadService {
             .find(|candidate| candidate.name == dataset_name)
             .ok_or_else(|| {
                 format!(
-                    "Dataset {dataset_name} is not yet classified as complete by the sync module"
+                    "Dataset {dataset_name} is not yet classified as complete by dataset discovery"
                 )
             })?;
         let info = Self::read_discovered_info(&discovery_root, &dataset.info_path)?;
@@ -106,7 +101,7 @@ impl UploadService {
                 robot_id: robot_id.to_string(),
                 dataset_id: repo_id.trim().to_string(),
                 metadata: json!({
-                    "source": "lerobot-record",
+                    "source": "studio-record",
                     "repoId": repo_id.trim(),
                     "info": info,
                     "codebaseVersion": dataset.codebase_version,
@@ -564,73 +559,59 @@ impl UploadService {
     }
 
     pub fn discover_datasets() -> Result<DiscoveryReport, String> {
-        let report: DiscoveryReport = Self::run(&[OsString::from("discover")])?;
-        Self::require_protocol(report.protocol_version)?;
-        Ok(report)
+        let root = DirectoryService::dataset_cache_dir()?.join("vulcan-studio");
+        Self::discover_in(&root)
     }
 
-    pub fn list_jobs(database_path: &Path) -> Result<JobsReport, String> {
-        let report: JobsReport = Self::run(&[
-            OsString::from("jobs"),
-            OsString::from("--database"),
-            database_path.as_os_str().to_owned(),
-        ])?;
-        Self::require_protocol(report.protocol_version)?;
-        Ok(report)
-    }
-
-    fn run<T: DeserializeOwned>(arguments: &[OsString]) -> Result<T, String> {
-        let module_dir = DirectoryService::get_dataset_sync_dir()?;
-        let module_src = module_dir.join("src");
-        if !module_src.join("vulcan_hf_upload").is_dir() {
-            return Err(format!(
-                "LeRobot Dataset Sync module is unavailable at {}",
-                module_dir.display()
-            ));
+    fn discover_in(root: &Path) -> Result<DiscoveryReport, String> {
+        use crate::modules::dataset_sync::types::{SkippedDataset, UploadDataset};
+        let mut report = DiscoveryReport {
+            protocol_version: PROTOCOL_VERSION,
+            root: root.to_string_lossy().into_owned(),
+            datasets: vec![],
+            skipped: vec![],
+        };
+        if !root.try_exists().map_err(|e| e.to_string())? {
+            return Ok(report);
         }
-
-        let python_path = DirectoryService::get_python_path()?;
-        if !python_path.is_file() {
-            return Err(format!(
-                "Sourccey Python environment is unavailable at {}",
-                python_path.display()
-            ));
-        }
-
-        let mut command = Command::new(&python_path);
-        command
-            .arg("-m")
-            .arg("vulcan_hf_upload")
-            .args(arguments)
-            .current_dir(&module_dir)
-            .env("PYTHONPATH", module_src);
-        configure_std_command(&mut command);
-
-        let output = command
-            .output()
-            .map_err(|error| format!("Failed to start upload module: {error}"))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let diagnostic: String = stderr.trim().chars().take(STDERR_LIMIT).collect();
-            return Err(if diagnostic.is_empty() {
-                format!("Upload module exited with status {}", output.status)
-            } else {
-                format!("Upload module failed: {diagnostic}")
+        for entry in fs::read_dir(root).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !entry.file_type().map_err(|e| e.to_string())?.is_dir() || name.starts_with('.') {
+                continue;
+            }
+            let path = entry.path().to_string_lossy().into_owned();
+            let info_path = entry
+                .path()
+                .join("meta/info.json")
+                .to_string_lossy()
+                .into_owned();
+            let result = Self::read_discovered_info(&report.root, &info_path).and_then(|info| {
+                let codebase_version = info["codebase_version"]
+                    .as_str()
+                    .ok_or("Missing dataset version")?
+                    .to_owned();
+                let total_episodes = info["total_episodes"].as_u64().unwrap_or_default();
+                let total_frames = info["total_frames"].as_u64().unwrap_or_default();
+                if total_episodes == 0 || total_frames == 0 || !entry.path().join("data").is_dir() {
+                    return Err("Incomplete dataset".to_string());
+                }
+                Ok(UploadDataset {
+                    name: name.clone(),
+                    path: path.clone(),
+                    info_path,
+                    codebase_version,
+                    total_episodes,
+                    total_frames,
+                })
             });
+            match result {
+                Ok(dataset) => report.datasets.push(dataset),
+                Err(reason) => report.skipped.push(SkippedDataset { name, path, reason }),
+            }
         }
-
-        serde_json::from_slice(&output.stdout)
-            .map_err(|error| format!("Upload module returned invalid JSON: {error}"))
-    }
-
-    fn require_protocol(actual: u32) -> Result<(), String> {
-        if actual == PROTOCOL_VERSION {
-            Ok(())
-        } else {
-            Err(format!(
-                "Unsupported upload protocol version {actual}; expected {PROTOCOL_VERSION}"
-            ))
-        }
+        report.datasets.sort_by_key(|d| d.name.to_lowercase());
+        Ok(report)
     }
 }
 
@@ -650,8 +631,22 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_protocol_versions() {
-        assert!(UploadService::require_protocol(2).is_err());
+    fn discovery_skips_partial_and_incomplete_datasets() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir_all(root.join(".writing.partial")).unwrap();
+        fs::create_dir_all(root.join("broken")).unwrap();
+        fs::create_dir_all(root.join("example/meta")).unwrap();
+        fs::create_dir_all(root.join("example/data")).unwrap();
+        fs::write(
+            root.join("example/meta/info.json"),
+            r#"{"codebase_version":"v3.0","total_frames":4,"total_episodes":1}"#,
+        )
+        .unwrap();
+        let report = UploadService::discover_in(&root).unwrap();
+        assert_eq!(report.datasets.len(), 1);
+        assert_eq!(report.datasets[0].name, "example");
+        assert_eq!(report.skipped.len(), 1);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

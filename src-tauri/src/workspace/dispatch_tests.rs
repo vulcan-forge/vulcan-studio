@@ -6,7 +6,7 @@ use std::time::Instant;
 
 #[test]
 fn dispatch_index_matches_catalog_and_rechecks_every_request() {
-    for definition in tools(true) {
+    for definition in tools() {
         let name = definition["name"].as_str().unwrap();
         assert_eq!(DEFINITIONS.get(name), Some(&definition));
     }
@@ -33,7 +33,7 @@ fn dispatch_index_matches_catalog_and_rechecks_every_request() {
 fn original(name: &str, args: &Value) {
     assert!(!harness::tools().iter().any(|t| t["name"] == name));
     assert!(!app_tools::tools().iter().any(|t| t["name"] == name));
-    let definition = tools(true).into_iter().find(|t| t["name"] == name).unwrap();
+    let definition = tools().into_iter().find(|t| t["name"] == name).unwrap();
     validate_schema(&definition["inputSchema"], args).unwrap();
 }
 

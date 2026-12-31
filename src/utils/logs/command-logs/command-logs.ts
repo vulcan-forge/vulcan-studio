@@ -2,12 +2,6 @@ export const extractScriptName = (command: string): string => {
     // Split by whitespace to get individual arguments
     const parts = command.split(/\s+/);
 
-    // Prefer the modern CLI entrypoint when present.
-    const cliCommand = parts.find((part) => part.startsWith('lerobot-'));
-    if (cliCommand) {
-        return cliCommand;
-    }
-
     // Find the part that ends with .py
     const pyFile = parts.find((part) => part.endsWith('.py'));
 
@@ -25,6 +19,5 @@ export const extractScriptName = (command: string): string => {
 };
 
 // Example usage:
-// extractScriptName("python src/lerobot/teleoperate.py --args") // returns "teleoperate"
 // extractScriptName("python scripts/train.py --model=test") // returns "train"
 // extractScriptName("python main.py") // returns "main"

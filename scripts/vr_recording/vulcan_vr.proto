@@ -3,7 +3,7 @@ syntax = "proto3";
 package vulcan.vr.v1;
 
 // This protocol exists only between Vulcan Studio and the VR headset. It is
-// deliberately separate from the protocol used between LeRobot and the robot.
+// deliberately separate from the protocol used by the robot connector.
 message CameraImage {
     string name = 1;
     bytes image_data = 2;

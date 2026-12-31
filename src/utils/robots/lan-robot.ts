@@ -1,8 +1,6 @@
 export type LanRobotDraft = {
     nickname: string;
     host: string;
-    leftArmPort: string;
-    rightArmPort: string;
 };
 
 const normalizeText = (value: string) => value.trim();
@@ -12,8 +10,6 @@ const formatNicknameSeed = (value: string) => value.padStart(3, '0');
 export const normalizeLanRobotDraft = (draft: LanRobotDraft): LanRobotDraft => ({
     nickname: normalizeText(draft.nickname),
     host: normalizeText(draft.host),
-    leftArmPort: normalizeText(draft.leftArmPort),
-    rightArmPort: normalizeText(draft.rightArmPort),
 });
 
 export const getLanRobotValidationErrors = (draft: LanRobotDraft, existingNicknames: string[] = []) => {
@@ -53,6 +49,4 @@ export const getLanRobotNicknameSuggestion = (host: string, existingNicknames: s
 export const buildLanRobotDraftFromHost = (host: string, existingNicknames: string[] = []): LanRobotDraft => ({
     nickname: getLanRobotNicknameSuggestion(host, existingNicknames),
     host: normalizeText(host),
-    leftArmPort: '',
-    rightArmPort: '',
 });

@@ -40,24 +40,3 @@ export function SshSettings({robot,ip,open=false,onDone}:{robot:string;ip?:strin
     </form>
   </details>
 }
-
-export function InstallLeRobot(){
-  const [busy,setBusy]=useState(false);
-  const [message,setMessage]=useState("");
-  const install=async()=>{
-    setBusy(true);setMessage("");
-    try {
-      await invoke("install_package",{id:"lerobot",action:"install"});
-      for(;;){
-        const progress=await invoke<{running:boolean;message?:string;error?:string}>("desktop_setup_progress");
-        setMessage(progress.error||progress.message||"");
-        if(!progress.running)break;
-        await new Promise(resolve=>setTimeout(resolve,1000));
-      }
-    } catch {setMessage("Install failed. Try again.")}
-    finally {setBusy(false);}
-  };
-  return <div className="leader-setup"><div><strong>USB leader arms</strong>
-    <button type="button" disabled={busy} onClick={()=>void install()}>{busy?"Installing…":"Install LeRobot"}</button></div>
-    {message && <p role="status">{message}</p>}</div>
-}

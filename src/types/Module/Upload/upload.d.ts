@@ -20,29 +20,6 @@ export interface UploadDiscoveryReport {
     skipped: SkippedUploadDataset[];
 }
 
-export interface UploadJob {
-    id: string;
-    sourcePath: string;
-    repoId: string;
-    revision: string;
-    state: 'queued' | 'uploading' | 'paused' | 'completed' | 'failed' | 'cancelled';
-    createdAt: string;
-    updatedAt: string;
-    startedAt: string | null;
-    completedAt: string | null;
-    attemptCount: number;
-    nextAttemptAt: number | null;
-    filesTotal: number | null;
-    bytesTotal: number | null;
-    remoteUrl: string | null;
-    lastError: string | null;
-}
-
-export interface UploadJobsReport {
-    protocolVersion: number;
-    jobs: UploadJob[];
-}
-
 export interface DatasetSyncIdentity {
     installationId: string;
     customerId: string | null;

@@ -7,9 +7,6 @@ mod desktop_updates;
 mod database;
 use database::connection::DatabaseManager;
 use serde::Serialize;
-use services::setup::local_setup_service::{
-    DesktopExtrasStatus, DesktopSetupProgress, LerobotUpdateStatus, LocalSetupService, SetupStatus,
-};
 use tauri::Manager;
 
 // Import modules from the services folder
@@ -46,32 +43,21 @@ use modules::ai_model::controllers::ai_model_controller::{
     sync_ai_models_from_cache, update_ai_model,
 };
 use modules::control::controllers::configuration::calibration_controller::{
-    desktop_auto_calibrate_teleoperator, desktop_get_teleop_calibration_status,
-    desktop_list_serial_ports, get_calibration_modified_at, read_calibration,
-    remote_auto_calibrate, write_calibration,
+    get_calibration_modified_at, read_calibration,
+    write_calibration,
 };
 use modules::control::controllers::configuration::configuration_controller::{
     read_config, read_remote_config, write_config, write_remote_config,
 };
-use modules::control::controllers::remote_control::remote_inference_controller::{
-    init_remote_inference, start_remote_inference, stop_remote_inference,
-};
 use modules::control::controllers::remote_control::remote_record_controller::{
-    begin_vr_record, get_recording_host_ip, init_remote_record, start_remote_record,
-    stop_remote_record, stop_vr_capture, update_vr_record_settings,
+    get_recording_host_ip,
 };
 use modules::control::controllers::remote_control::remote_replay_controller::{
-    discover_replay_datasets, init_remote_replay, start_remote_replay, stop_remote_replay,
-};
-use modules::control::controllers::remote_control::remote_rollout_controller::{
-    init_remote_rollout, start_remote_rollout, stop_remote_rollout,
-};
-use modules::control::controllers::remote_control::remote_teleop_controller::{
-    init_remote_teleop, set_remote_teleop_keys, start_remote_teleop, stop_remote_teleop,
+    discover_replay_datasets,
 };
 #[cfg(feature = "desktop")]
 use modules::dataset_sync::controllers::upload_controller::{
-    discover_upload_datasets, get_dataset_sync_identity, get_upload_jobs, queue_dataset_metadata,
+    discover_upload_datasets, get_dataset_sync_identity, queue_dataset_metadata,
     transmit_queued_metadata,
 };
 #[cfg(feature = "desktop")]
@@ -336,12 +322,6 @@ fn get_log_dir(app: tauri::AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn get_lerobot_vulcan_dir() -> Result<String, String> {
-    let lerobot_dir = DirectoryService::get_lerobot_vulcan_dir()?;
-    Ok(lerobot_dir.to_string_lossy().to_string())
-}
-
-#[tauri::command]
 fn write_frontend_log(app: tauri::AppHandle, level: String, message: String) -> Result<(), String> {
     let log_path = frontend_log_path(&app)?;
     let prefix = format!("frontend/{}", level);
@@ -375,86 +355,6 @@ fn get_log_tail_all(
 fn clear_log_dir(app: tauri::AppHandle) -> Result<usize, String> {
     let log_dir = resolve_log_dir(&app)?;
     LogService::clear_log_dir(&log_dir)
-}
-
-#[tauri::command]
-async fn setup_check(app: tauri::AppHandle) -> Result<SetupStatus, String> {
-    let app_handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || LocalSetupService::check_status(&app_handle))
-        .await
-        .map_err(|e| format!("Setup task failed: {}", e))?
-}
-
-#[tauri::command]
-async fn setup_run(app: tauri::AppHandle, force: Option<bool>) -> Result<(), String> {
-    let app_handle = app.clone();
-    let force = force.unwrap_or(false);
-    tauri::async_runtime::spawn_blocking(move || LocalSetupService::run_setup(&app_handle, force))
-        .await
-        .map_err(|e| format!("Setup task failed: {}", e))?
-}
-
-#[tauri::command]
-async fn setup_reset(app: tauri::AppHandle) -> Result<(), String> {
-    let app_handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || LocalSetupService::reset_modules(&app_handle))
-        .await
-        .map_err(|e| format!("Setup task failed: {}", e))?
-}
-
-#[tauri::command]
-async fn setup_desktop_extras_check(app: tauri::AppHandle) -> Result<DesktopExtrasStatus, String> {
-    let app_handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        LocalSetupService::check_desktop_extras(&app_handle)
-    })
-    .await
-    .map_err(|e| format!("Setup task failed: {}", e))?
-}
-
-#[tauri::command]
-async fn setup_desktop_extras_run(app: tauri::AppHandle) -> Result<(), String> {
-    let app_handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || LocalSetupService::run_desktop_extras(&app_handle))
-        .await
-        .map_err(|e| format!("Setup task failed: {}", e))?
-}
-
-#[tauri::command]
-async fn check_lerobot_update(app: tauri::AppHandle) -> Result<LerobotUpdateStatus, String> {
-    let app_handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        LocalSetupService::check_lerobot_update(&app_handle)
-    })
-    .await
-    .map_err(|e| format!("Setup task failed: {}", e))?
-}
-
-#[tauri::command]
-fn desktop_setup_start(
-    app: tauri::AppHandle,
-    action: String,
-    force: Option<bool>,
-) -> Result<(), String> {
-    if action != "repair" && action != "update" {
-        return Err(format!("Unsupported desktop runtime action: {}", action));
-    }
-    LocalSetupService::begin_desktop_setup(&action)?;
-    let app_handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let result = if action == "update" {
-            LocalSetupService::reset_modules(&app_handle)
-        } else {
-            LocalSetupService::run_setup(&app_handle, force.unwrap_or(false))
-        };
-        LocalSetupService::finish_desktop_setup(&result);
-    });
-    Ok(())
-}
-
-#[tauri::command]
-fn desktop_setup_progress() -> DesktopSetupProgress {
-    LocalSetupService::desktop_setup_progress()
 }
 
 fn main() {
@@ -492,11 +392,6 @@ fn main() {
             Ok(())
         })
         // Initialize all services
-        .manage(init_remote_teleop())
-        .manage(init_remote_record())
-        .manage(init_remote_replay())
-        .manage(init_remote_rollout())
-        .manage(init_remote_inference())
         .invoke_handler(tauri::generate_handler![
             desktop_updates::desktop_updates,
             //----------------------------------------------------------//
@@ -513,17 +408,10 @@ fn main() {
             packages::list_packages,
             packages::whisper::whisper_package,
             hardware_info::studio_hardware,
-            packages::install_package,
             workspace::studio_slam,
             packages::slam::connect_slam_package,
             packages::slam::disconnect_slam_package,
             packages::slam::open_slam_package,
-            packages::models::preview_package_model,
-            packages::models::download_package_model,
-            packages::models::package_download_status,
-            packages::models::cancel_package_download,
-            packages::models::retry_package_download,
-            packages::models::remove_package_model,
             get_command_log,
             add_command_log,
             update_command_log,
@@ -560,42 +448,14 @@ fn main() {
             read_calibration,
             write_calibration,
             get_calibration_modified_at,
-            remote_auto_calibrate,
-            desktop_get_teleop_calibration_status,
-            desktop_list_serial_ports,
-            desktop_auto_calibrate_teleoperator,
-            // Remote Control Functions
-            start_remote_teleop,
-            stop_remote_teleop,
-            set_remote_teleop_keys,
-            start_remote_record,
-            begin_vr_record,
-            update_vr_record_settings,
-            stop_vr_capture,
             get_recording_host_ip,
-            stop_remote_record,
-            start_remote_replay,
-            stop_remote_replay,
             discover_replay_datasets,
-            start_remote_rollout,
-            stop_remote_rollout,
-            start_remote_inference,
-            stop_remote_inference,
-            // Desktop diagnostics and package setup
+            // Desktop diagnostics
             get_log_dir,
-            get_lerobot_vulcan_dir,
             write_frontend_log,
             get_frontend_log_tail,
             get_log_tail_all,
             clear_log_dir,
-            setup_check,
-            setup_run,
-            setup_reset,
-            desktop_setup_start,
-            desktop_setup_progress,
-            setup_desktop_extras_check,
-            setup_desktop_extras_run,
-            check_lerobot_update,
             desktop_update_check,
             // Desktop cloud integration
             desktop_login_via_studio,
@@ -623,7 +483,6 @@ fn main() {
             #[cfg(feature = "desktop")]
             discover_upload_datasets,
             #[cfg(feature = "desktop")]
-            get_upload_jobs,
             #[cfg(feature = "desktop")]
             get_dataset_sync_identity,
             #[cfg(feature = "desktop")]

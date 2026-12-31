@@ -11,9 +11,10 @@ function packet(bytes: number[], unchanged=false, extra={}) {
 }
 
 test("binary frames preserve all bytes and conditional replies require the displayed frame", async () => {
-  const data = parsePreview(packet(jpeg), "front");
-  expect(data.jpeg?.type).toBe("image/jpeg");
-  expect(new Uint8Array(await data.jpeg!.arrayBuffer())).toEqual(new Uint8Array(jpeg));
+  const response = packet(jpeg);
+  const data = parsePreview(response, "front");
+  expect(data.jpeg?.buffer).toBe(response);
+  expect(data.jpeg).toEqual(new Uint8Array(jpeg));
   expect(data.observedAt).toBe(123);
   expect(parsePreview(packet([],true),"front",frameId).unchanged).toBe(true);
   expect(()=>parsePreview(packet([],true),"front","unknown")).toThrow();
@@ -106,7 +107,7 @@ test("desktop preview never retries a denied frame and snapshots stay on the too
     Object.defineProperty(globalThis,"isTauri",{value:true,configurable:true});
     Object.defineProperty(globalThis,"window",{value:{__TAURI_INTERNALS__:{invoke}},configurable:true});
     const read=(still=false)=>readPreview("selected","front",undefined,still,signal);
-    expect((await read()).jpeg?.size).toBe(jpeg.length);
+    expect((await read()).jpeg?.byteLength).toBe(jpeg.length);
     const waited=await readPreview("selected","front",frameId,false,signal,5,{afterSample:"15",minIntervalMs:175});
     expect(waited.event?.sampleId).toBe("16");
     failure="Permission denied";

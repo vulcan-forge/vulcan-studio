@@ -388,8 +388,8 @@ export function Workspace() {
         void w.runtime.run("stop_robot");
       } else {
         w.setControls(false);
-        if (/^(?:please )?(?:start (?:the )?robot|enable actions|find teleoperator|connect teleoperator|teleop)[?.!]*$/i.test(text)){
-          const detail={robot:w.selected,panel:/teleop/i.test(text)?"leaders":"start"};
+        if (/^(?:please )?(?:start (?:the )?robot|enable actions)[?.!]*$/i.test(text)){
+          const detail={robot:w.selected,panel:"start"};
           window.setTimeout(()=>window.dispatchEvent(new CustomEvent("studio-setup",{detail})),200);
         }
         w.setCamera(command.camera);
@@ -968,10 +968,6 @@ export function Workspace() {
           w={w}
           onLLMs={() => openAI()}
           onMCP={() => setRobotConnectionsOpen(true)}
-          onPackages={() => {
-            w.setRightOpen(false);
-            setPackagesOpen(true);
-          }}
         />}
       </div>
     </div>

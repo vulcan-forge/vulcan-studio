@@ -90,16 +90,36 @@ impl State {
 
 async fn save(frames: Vec<Value>) -> Result<String> {
     let name = format!("camera-{}", uuid::Uuid::new_v4());
-    let root = DirectoryService::get_lerobot_cache_dir()?
+    let root = DirectoryService::dataset_cache_dir()?
         .join("vulcan-studio")
         .join(&name);
-    // Publish only complete episodes to the Replay browser.
+    // Publish only complete episodes to dataset discovery.
     let staging = root
         .parent()
         .unwrap()
         .with_file_name("vulcan-recording")
         .join(format!(".{name}.partial"));
-    let mut cmd = Command::new(DirectoryService::get_python_path()?);
+    let app = execution::app()?;
+    let uv = tauri::async_runtime::spawn_blocking(move || {
+        crate::services::setup::local_setup_service::LocalSetupService::resolve_uv_binary(&app)
+    })
+    .await
+    .map_err(|_| "Could not locate uv.")??;
+    let mut cmd = Command::new(uv);
+    cmd.args([
+        "run",
+        "--no-project",
+        "--isolated",
+        "--python",
+        "3.12",
+        "--with",
+        "numpy>=2,<3",
+        "--with",
+        "pillow>=11,<13",
+        "--with",
+        "pyarrow>=20,<25",
+        "python",
+    ]);
     cmd.args([
         "-B",
         "-c",
@@ -114,17 +134,21 @@ async fn save(frames: Vec<Value>) -> Result<String> {
     cmd.creation_flags(0x08000000);
     let mut child = cmd
         .spawn()
-        .map_err(|_| "Check your LeRobot installation.")?;
-    let bytes = tauri::async_runtime::spawn_blocking(move || serde_json::to_vec(&frames))
-        .await
-        .map_err(|_| "Could not prepare episode.")?
-        .map_err(|_| "Invalid recording.")?;
+        .map_err(|_| "Could not start the dataset exporter.")?;
     let status = tokio::time::timeout(Duration::from_secs(180), async {
         let mut input = child.stdin.take().ok_or("Missing dataset input.")?;
-        input
-            .write_all(&bytes)
-            .await
-            .map_err(|_| "Could not send samples to LeRobot.")?;
+        // Stream one JSON line per frame, reusing storage rather than creating
+        // a second complete copy of a five-minute recording.
+        let mut line = Vec::new();
+        for frame in frames {
+            line.clear();
+            serde_json::to_writer(&mut line, &frame).map_err(|_| "Invalid recording.")?;
+            line.push(b'\n');
+            input
+                .write_all(&line)
+                .await
+                .map_err(|_| "Could not send sample to the dataset exporter.")?;
+        }
         drop(input);
         child
             .wait()
@@ -134,7 +158,7 @@ async fn save(frames: Vec<Value>) -> Result<String> {
     .await
     .map_err(|_| "Dataset export timed out.")??;
     if !status.success() {
-        return Err("Check LeRobot v3, robot feedback and disk space.".into());
+        return Err("Check dataset dependencies, robot feedback and disk space.".into());
     }
     std::fs::create_dir_all(root.parent().unwrap())
         .map_err(|_| "Could not open the dataset folder.")?;
@@ -201,8 +225,7 @@ static DEFINITIONS: std::sync::LazyLock<execution::ToolIndex> =
     std::sync::LazyLock::new(|| execution::index_tools(tools()));
 
 pub async fn tool(robot: &Value, name: &str, args: &Value) -> Result<Value> {
-    let definition = DEFINITIONS.get(name)
-        .ok_or("Unknown teleoperator tool.")?;
+    let definition = DEFINITIONS.get(name).ok_or("Unknown teleoperator tool.")?;
     execution::validate_schema(&definition["inputSchema"], args)?;
     let (id, ip) = execution::target(robot)?;
     let mut state = STATE.lock().await;
@@ -407,10 +430,7 @@ pub async fn native(token: &str, action: &str, body: &Value) -> Result<Value> {
         .ok_or("Connect a desktop LAN robot.")?;
     let (_, ip) = execution::target(&robot)?;
     let recording = body["record"] == true;
-    if action == "arm" && recording && !execution::lerobot_installed().await {
-        return Err("Install LeRobot to record.".into());
-    }
-    let _guard = execution::camera_guard(id).await?;
+    let _guard = execution::camera_guard().await?;
     let connection = execution::live(&robot).await?;
     if connection["commandsEnabled"] != true
         || connection["status"] != "connected"

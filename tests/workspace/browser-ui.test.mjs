@@ -27,7 +27,7 @@ page.on('pageerror', e => errors.push(e.message));
 const profilePath=join(process.cwd(),"..","sourccey-slam","profiles","mk-v-parked.json");
 const profile=existsSync(profilePath)?JSON.parse(await readFile(profilePath,"utf8")):{};
 await page.addInitScript(({ frame,profile }) => {
-  const state = window.__workspaceTest = { calls: [], updateFailure: 'check', connected: false, installed: false, installAttempts: 0, hasRobot: false, stale: false, active: null, actions: [], events: [], download: {running:false,status:"",downloadedBytes:0,totalBytes:0}, packageModels: [], slamConnected:false, visuals:[] };
+  const state = window.__workspaceTest = { calls: [], updateFailure: 'check', connected: false, installed: false, hasRobot: false, stale: false, active: null, actions: [], events: [], slamConnected:false, visuals:[] };
   // A virtual arm with finite acceleration, quantized feedback and observation lag.
   // Only the mocked IPC adapter below can send to it. There is no robot endpoint.
   const axes={};
@@ -69,11 +69,6 @@ await page.addInitScript(({ frame,profile }) => {
     transformCallback: callback => state.callbacks.push(callback), unregisterCallback: () => {},
     invoke: async (command, args = {}) => {
       state.calls.push({ command, args });
-      if (command === 'desktop_list_serial_ports') return [
-        {port:'COM4',suggestedArm:'right',isComplete:true,motorIds:[7,8,9,10,11,12]},
-        {port:'COM3',suggestedArm:'left',isComplete:true,motorIds:[1,2,3,4,5,6]},
-      ];
-      if (command === 'desktop_get_teleop_calibration_status') return {leftCalibrated:true,rightCalibrated:true};
       if (command === 'agent_setup') {
         if(args.action==='probe')return args.provider==='codex'?'ready':state.installed===args.provider?(args.provider==='claude'?'api':'login'):'missing';
         if(args.action==='cancel' && state.stopInstall){state.stopInstall('cancelled');return 'cancelled';}
@@ -197,7 +192,7 @@ await page.addInitScript(({ frame,profile }) => {
           if (name === 'get_robot_actions') return {ok:true,data:{actions:state.actions.slice().reverse()}};
           if (name === 'get_robot_events') return {ok:true,data:{events:state.events.slice().reverse()}};
           if (name==="get_robot_capabilities" && state.missingStatus) {
-            return {ok:true,data:{robotId:"lan-test",connection:null,lerobotInstalled:state.installed,executionTransport:true,actions:[],events:[]}};
+            return {ok:true,data:{robotId:"lan-test",connection:null,executionTransport:true,actions:[],events:[]}};
           }
           if (name==='get_robot_capabilities' && state.sim.glitch) {
             state.sim.glitch=false;
@@ -205,7 +200,7 @@ await page.addInitScript(({ frame,profile }) => {
           }
           if (state.delayJointRead && (name==='get_robot_observations'||name==='get_robot_capabilities'))
             await new Promise(resolve=>setTimeout(resolve,900));
-          if (name === 'get_robot_capabilities' || name === 'get_robot_observations') return { ok:true, data: { robotId:state.fleetTest?input.robot_id:'lan-test', lerobotInstalled:state.installed, executionTransport:true, activeOperation:state.active, actions:state.actions, events:state.events, connection: {
+          if (name === 'get_robot_capabilities' || name === 'get_robot_observations') return { ok:true, data: { robotId:state.fleetTest?input.robot_id:'lan-test',  executionTransport:true, activeOperation:state.camera?.armed ? "camera_teleop" : state.active, actions:state.actions, events:state.events, connection: {
             ipAddress:input.robot_id==='lan-two'?'192.168.1.21':'192.168.1.20', jointStreaming:true, jointTargets:!state.sim.legacy,transportEpoch:state.transportEpoch,linkEpoch:state.epoch||'first', commandReady:!state.commandsDown, observationsFresh:!state.stale,
             status:state.stale||state.commandsDown?'stale':'connected', commandsEnabled:!state.commandsDown&&!state.stale&&!state.standby, hostControl:{log:state.log || [{at:1733200000000,event:"relay.connected"}],actions_enabled:!state.standby,owner:state.standby?null:"lan"}, commandPort:5555, observationPort:5556, protocolVersion:2, observationsReceived:state.sim.on?state.sim.frame:Math.floor(performance.now()/24), observationAgeSeconds:state.stale?4:0.03,
             observation:{state:state.voiceFixture??(state.sim.on?state.sim.feedback:{'left_shoulder_pan.pos':state.pan??12.5,'left_gripper.pos':22,'right_shoulder_pan.pos':-3,'z.pos':20,'x.vel':0,'y.vel':0,'theta.vel':0}),cameras:(state.gridTest?['front_left','front_right','front_bottom','wrist_left','wrist_right']:['front_left']).map(name=>({name,imageAvailable:true,jpegBytes:200})),telemetry:{motors:{left_gripper:{age_s:.15,connected:true},right_gripper:{age_s:.3,connected:false}},capabilities:{...(state.connector?{connector:state.connector,command_expiry:true,stop_motion:true}:{}),base_ready:true,lift_ready:true,joint_units:"normalized",calibration_pose:state.sim.pose,arms:{left:{ready:true},right:{ready:true}}},battery:{state_of_charge:75,voltage:12.6},imu:{temperature_c:24},lidar:state.personFixture?{healthy:true,age_s:.02,scan:{timestamp_ns:Date.now()*1e6,
@@ -227,12 +222,6 @@ await page.addInitScript(({ frame,profile }) => {
           if (name === 'get_robot_camera' && state.staleCamera===input.camera)
             return {ok:true,data:{jpegBase64:frame,observedAt:Date.now()/1000-80,camera:input.camera}};
           if (name === 'get_robot_camera') return {ok:true,data:{jpegBase64:state.personFixture?btoa(atob(frame)+(state.frozen?"still":String(Date.now()))):frame,observedAt:Date.now()/1000,camera:input.camera}};
-          if (name === 'list_lerobot_datasets') return {ok:true,data:[{name:'Fold towel',repo_id:'vulcan-studio/towel',path:'/tmp/test-dataset',total_episodes:3}]};
-          if (name === 'list_lerobot_models') return {ok:true,data:[{id:'policy',name:'Towel policy',model_path:'/tmp/test-model'}]};
-          if (name.startsWith('start_lerobot') && !state.installed) return {ok:false,data:{error:'Install the LeRobot package before using this tool.'}};
-          if (name === 'start_lerobot_teleop') state.active='teleop';
-          if (name === 'start_lerobot_replay') state.active='replay';
-          if (name === 'start_lerobot_policy') state.active='policy';
           if (name === 'stop_robot') state.active=null;
           const event={id:String(state.events.length),at:Date.now(),operation:name,status:'accepted',detail:input};
           state.actions.push(event);state.events.push(event);
@@ -325,26 +314,9 @@ await page.addInitScript(({ frame,profile }) => {
       if (command === 'connect_slam_package') { if(args.port===17411) throw new Error('SLAM is not available on port 17411'); state.slamConnected=true; return; }
       if (command === 'disconnect_slam_package') { state.slamConnected=false; return; }
       if (command === 'open_slam_package') return;
-      if (command === 'package_download_status') return state.download;
-      if (command === 'preview_package_model') {
-        if (args.repoId === 'invalid/model') throw new Error('This is not a LeRobot policy');
-        return {id:'reviewed-model',repoId:args.repoId,revision:'a'.repeat(40),policyType:'act',totalBytes:4096,availableBytes:999999999,files:[{path:'config.json',size:96},{path:'model.safetensors',size:4000}],license:'apache-2.0',inputFeatures:{'observation.state':{shape:[14]}},outputFeatures:{action:{shape:[14]}}};
-      }
-      if (command === 'download_package_model') { state.download={running:true,status:'downloading',repoId:'test/policy',downloadedBytes:1024,totalBytes:4096,currentFile:'model.safetensors'}; return; }
-      if (command === 'cancel_package_download') { state.download={...state.download,running:false,status:'cancelled',error:'Download cancelled. Retry to resume.'}; return; }
-      if (command === 'retry_package_download') { state.download={...state.download,running:false,status:'completed',downloadedBytes:4096}; state.packageModels=[{id:'model-1',name:'test/policy',repoId:'test/policy',revision:'a'.repeat(40),policyType:'act',totalBytes:4096,status:'downloaded',model_path:'/tmp/downloaded-policy',compatibility:'requires_robot_check'}]; return; }
-      if (command === 'remove_package_model') { state.packageModels=[]; return; }
       if (command === 'list_packages') return { schemaVersion: 1, packages: [
-        { id: 'lerobot', name: 'LeRobot', description: 'Calibration and teleoperation.', platforms: ['linux', 'macos', 'windows'], driver: 'lerobot', models:state.packageModels,runtime:{version:'vulcan/0.6.0',revision:'b'.repeat(40),development:true},aiEngineInstalled:false,canRemove:false,status: state.installed ? 'installed' : 'available' },
         { id: 'slam', name: 'Sourccey SLAM', description: 'Mapping, localization, and spatial memory.', platforms: ['linux', 'macos', 'windows'], driver: null, integration:'local-service',managed:{version:'0.1.0',bytes:1800000,supported:true,installed:!!state.slamInstalled,running:!!state.slamOwned},status:state.slamConnected||state.slamOwned?'connected':'available',connection:{port:7410,connected:state.slamConnected,summary:{tracking:'waiting'}} },
       ] };
-      if (command === 'install_package') {
-        state.installAttempts++;
-        if (state.installAttempts === 1) throw new Error('Test installer is offline. Retry.');
-        state.installed = true;
-        return;
-      }
-      if (command === 'desktop_setup_progress') return { running: false, status: state.installed ? 'success' : null, percent: state.installed ? 100 : 0, log: [] };
       if(command==='plugin:event|listen' && args.event==='studio-controls') {
         state.command=(argsIn,ttl=350)=>{
           const reply="studio-reply-"+crypto.randomUUID();
@@ -394,7 +366,7 @@ try {
   await page.getByRole('button',{name:'Close navigation',exact:true}).click();
   assert.equal(await page.locator('#workspace-navigation').isVisible(),false);
   const startup = await page.evaluate(() => window.__workspaceTest.calls.map(c => c.command));
-  assert(!startup.some(c => ['setup_check', 'setup_run', 'install_package', 'desktop_update_check'].includes(c)), 'No installation or update gate on startup');
+  assert(!startup.some(c => ['list_packages', 'desktop_update_check'].includes(c)), 'No installation or update gate on startup');
   await page.screenshot({ path: join(tmpdir(), 'sourccey-workspace.png') });
   await page.waitForFunction(() => window.__workspaceTest.calls.some(c => c.command === 'desktop_updates' && c.args.action === 'check'), null, { timeout: 20000 });
   assert.equal(await page.getByRole('button',{name:'Review update',exact:true}).count(),0,'Background network failure stays quiet');
@@ -641,7 +613,6 @@ try {
   await robot.getByRole('button',{name:'Move forward',exact:true}).click();
   await page.waitForFunction(()=>window.__workspaceTest.calls.some(c=>c.args?.body?.name==='drive_robot'));
   assert.equal(await page.evaluate(()=>window.__workspaceTest.installed),false);
-  assert.equal(await robot.getByRole('tab',{name:'LeRobot',exact:true}).count(),0);
   assert.equal(await robot.locator('.station-nav button').count(),3);
   await robot.getByRole('button',{name:'Lift up',exact:true}).click();
   await robot.getByText('LiDAR · 35 cm',{exact:true}).waitFor();
@@ -921,7 +892,6 @@ try {
     await page.evaluate(()=>{window.__workspaceTest.sim.on=false;});
   }
   console.log("PASS clockwise LiDAR, absolute joint target, held jog and release");
-  assert.equal(await page.evaluate(()=>window.__workspaceTest.calls.some(c=>c.command==='install_package')),false,'Built-in driving never requests LeRobot installation');
   await setting("Camera teleoperator");
 
   assert.equal(await robot.getByLabel('OpenAI API key').count(),0);
@@ -938,10 +908,11 @@ try {
   await robot.getByRole('button',{name:'Preview',exact:true}).click();
   await robot.getByText('Local preview').waitFor();
   assert.equal(await page.evaluate(()=>window.__workspaceTest.camera.frames),0);
+  assert(await robot.getByRole('checkbox',{name:/Record locally/}).isEnabled());
   await robot.getByLabel('Wheel gestures').fill('Peace sign = turn left');
   await page.screenshot({path:join(tmpdir(),'vulcan-teleoperator.png')});
   await robot.getByRole('button',{name:'Start teleoperator'}).click();
-  await page.waitForFunction(()=>window.__workspaceTest.camera.frames>=2);
+  await page.waitForFunction(()=>window.__workspaceTest.camera.frames>=5);
   assert(await page.evaluate(()=>window.__workspaceTest.calls.some(c=>c.args.action==='frame'&&c.args.body.pose.length===768&&c.args.body.jpeg.startsWith('/9j/'))));
   await robot.getByRole('button',{name:'Stop teleoperator'}).click();
   await robot.getByLabel('Allow agent start via MCP').check();
@@ -980,16 +951,12 @@ try {
   assert.equal(await callsFor("get_robot_events"),0);
   await view("Controls");
   assert.equal(await robot.locator(".robot-camera-grid + .robot-manual-controls").count(),1);
-  await robot.getByRole("button",{name:"Teleoperator",exact:true}).click();
-  assert.equal(await robot.locator(".robot-camera-grid + .robot-manual-controls").count(),1);
-  assert.equal(await robot.getByRole('button',{name:'Start teleop',exact:true}).count(),0);
-  await robot.getByRole("button",{name:"Install LeRobot",exact:true}).waitFor();
-  await robot.getByRole("button",{name:"Teleoperator",exact:true}).click();
   assert.equal(await robot.isVisible(),true);
   await page.waitForFunction(()=>{const image=document.querySelector('img[alt="Front left robot camera"]');return image?.complete&&image.naturalWidth>0;});
   await page.screenshot({path:join(tmpdir(), 'sourccey-robot-panel.png')});
   const connects = await callsFor("connect_robot");
   const camera = robot.locator('.robot-camera-tile img').first();
+  const displayedCamera = robot.locator('.robot-camera-tile :is(img,canvas):not([hidden])').first();
   const previews=()=>page.evaluate(()=>window.__workspaceTest.calls.filter(c=>c.command==="workspace_camera_frame").length);
   await camera.waitFor();
   assert.match(await camera.getAttribute("src"), /^blob:/);
@@ -1004,7 +971,18 @@ try {
   await perfPanel.click();
   const perfTable=robot.getByRole("table",{name:"Camera performance by feed"});
   await perfTable.waitFor();
-  await page.evaluate(()=>Object.assign(window.__workspaceTest,{eventPreview:true,changing:true,sampleNumber:0}));
+  await page.evaluate(()=>{
+    const state=window.__workspaceTest;
+    if (typeof ImageBitmapRenderingContext !== "undefined") {
+      const proto=ImageBitmapRenderingContext.prototype;
+      const transfer=proto.transferFromImageBitmap;
+      proto.transferFromImageBitmap=function(bitmap) {
+        if (this.canvas.closest?.(".robot-camera-tile")) state.cameraBlits++;
+        return transfer.call(this,bitmap);
+      };
+    }
+    Object.assign(state,{eventPreview:true,changing:true,sampleNumber:0,cameraBlits:0});
+  });
   await perfTable.getByText(/± 3 ms/).first().waitFor();
   await page.evaluate(()=>{window.__workspaceTest.holdPreview=true;});
   await page.waitForFunction(()=>!!window.__workspaceTest.releasePreview);
@@ -1014,7 +992,14 @@ try {
   assert(pending.minIntervalMs>0 && pending.minIntervalMs<=500);
   await page.waitForTimeout(300);
   assert.equal(await previews(),waiting,"a pending event wait never queues another read");
+  const blits=()=>page.evaluate(()=>window.__workspaceTest.cameraBlits);
   const goodImage=await camera.getAttribute("src");
+  const goodBlits=await blits();
+  if (await displayedCamera.evaluate(node=>node.tagName)==="CANVAS") {
+    assert(goodBlits>0,"accelerated tile received a bitmap");
+  } else {
+    assert.match(goodImage,/^blob:/,"image fallback on unsupported graphics");
+  }
   await page.evaluate(()=>{
     const state=window.__workspaceTest;
     state.expiredPreview=true;
@@ -1024,6 +1009,7 @@ try {
   await page.waitForFunction(()=>Number(document.querySelector('table[aria-label="Camera performance by feed"] tbody tr')?.children[7]?.textContent)>0);
   console.log("PASS native preview backpressure, sample cursor and estimated capture-to-display latency");
   assert.equal(await camera.getAttribute("src"),goodImage,"late previews never replace a good image");
+  assert.equal(await blits(),goodBlits,"late previews never replace a good bitmap");
   await perfPanel.click();
   await page.evaluate(()=>{Object.assign(window.__workspaceTest,{expiredPreview:false,gridTest:true});window.dispatchEvent(new Event("online"));});
   const pin=robot.getByRole("button",{name:"Prioritize Wrist right camera"});
@@ -1040,7 +1026,7 @@ try {
   await pin.waitFor({state:"hidden"});
   await page.waitForFunction(()=>window.__workspaceTest.reusedFrames>=2);
   console.log("PASS camera diagnostics, stale-frame rejection, selected camera priority and equal reset");
-  await camera.evaluate(img=>{
+  await displayedCamera.evaluate(img=>{
     const observer=new MutationObserver(()=>img.dataset.rewritten="true");
     observer.observe(img,{attributes:true,attributeFilter:["src"]});
     img.parentElement.style.display="none";
@@ -1050,10 +1036,12 @@ try {
   const reused=await page.evaluate(()=>window.__workspaceTest.reusedFrames||0);
   await page.waitForTimeout(650);
   assert.equal(await previews(),pausedFrames,"hidden tile stops requesting JPEGs");
-  await camera.evaluate(img=>img.parentElement.style.removeProperty("display"));
+  const pausedBlits=await blits();
+  await displayedCamera.evaluate(img=>img.parentElement.style.removeProperty("display"));
   await page.waitForFunction(n=>window.__workspaceTest.calls.filter(c=>c.command==="workspace_camera_frame").length>n,pausedFrames);
   await page.waitForFunction(n=>window.__workspaceTest.reusedFrames>n,reused);
-  assert.equal(await camera.getAttribute("data-rewritten"),null,"unchanged JPEG keeps its decoded image");
+  assert.equal(await displayedCamera.getAttribute("data-rewritten"),null,"unchanged JPEG keeps its decoded image");
+  assert.equal(await blits(),pausedBlits,"unchanged JPEG keeps its presented bitmap");
   await page.evaluate(()=>{window.__workspaceTest.eventPreview=false;});
   console.log("PASS hidden preview pauses, resumes and reuses identical JPEGs");
   await page.evaluate(()=>{window.__workspaceTest.commandsDown=true;});
@@ -1069,7 +1057,7 @@ try {
   await page.waitForFunction(n=>window.__workspaceTest.calls.filter(c=>c.command==="workspace_camera_frame").length>n,frames);
   await page.evaluate(()=>{window.__workspaceTest.stale=true;});
   await robot.getByText('Last frame · stale',{exact:true}).first().waitFor();
-  assert(await camera.isVisible());
+  assert(await displayedCamera.isVisible());
   await page.evaluate(()=>window.__workspaceTest.dropDiscovery());
   await page.waitForTimeout(1800);
   assert.equal(await callsFor("connect_robot"),connects);
@@ -1082,7 +1070,7 @@ try {
   assert.equal(await robot.getByRole('button',{name:'Stop robot',exact:true}).isEnabled(),true);
   await robot.getByRole('button',{name:'Stop robot',exact:true}).click();
   await page.evaluate(()=>{window.__workspaceTest.stale=false;});
-  const movementCalls = () => page.evaluate(()=>window.__workspaceTest.calls.filter(c=>['drive_robot','step_robot_joint','start_lerobot_policy'].includes(c.args?.body?.name)).length);
+  const movementCalls = () => page.evaluate(()=>window.__workspaceTest.calls.filter(c=>['drive_robot','step_robot_joint'].includes(c.args?.body?.name)).length);
   const beforeHelpers=await movementCalls();
   await setting("Images");
   await robot.locator('.harness-panel > summary').click();
@@ -1124,7 +1112,7 @@ try {
   await page.waitForFunction(()=>document.querySelectorAll('.harness-visual').length===0);
   console.log('PASS exact-frame marker UI, SLAM route renderer, clear, and no helper motion');
   await robot.getByRole('button',{name:'Close robotics',exact:true}).click();
-  console.log('PASS live hardware, connection details without history, cameras, package gate, and stale-link controls');
+  console.log('PASS live hardware, connection details without history, cameras and stale-link controls');
   if(!await page.locator('#workspace-navigation').isVisible()) await page.getByRole('button',{name:'Open navigation',exact:true}).click();
 
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
@@ -1134,7 +1122,7 @@ try {
   assert.equal(await packages.getByText('Coming soon', { exact: true }).count(), 0);
   assert.equal(await packages.getByRole('heading',{name:'Robot Harness',exact:true}).count(),0);
   await packages.getByRole('button',{name:'Manage Sourccey SLAM',exact:true}).click();
-  assert.equal(await packages.getByRole('heading',{name:'AI models',exact:true}).count(),0,'SLAM does not show LeRobot model controls');
+  assert.equal(await packages.getByRole('heading',{name:'AI models',exact:true}).count(),0,'SLAM does not show policy controls');
   const slamActions=()=>page.evaluate(()=>window.__workspaceTest.calls.filter(c=>c.command==="studio_slam").map(c=>c.args.action));
   await packages.getByRole("button",{name:"Install from file"}).click();
   await packages.getByRole("button",{name:"Start viewer"}).click();
@@ -1166,72 +1154,11 @@ try {
   await packages.getByRole('button',{name:'Disconnect SLAM',exact:true}).click();
   await packages.getByText('Connect an existing service',{exact:true}).click();
   await packages.getByRole('button',{name:'Connect SLAM',exact:true}).waitFor();
-  console.log('PASS SLAM and LeRobot packages; Harness is built in');
-  await packages.getByRole('button', { name: 'Install', exact: true }).click();
-  await packages.getByRole('alert').filter({ hasText: 'Test installer is offline' }).waitFor();
-  await packages.getByRole('button', { name: 'Install', exact: true }).click();
-  await packages.getByText('Installed', { exact: true }).waitFor();
-  await packages.getByRole('button', {name:'Manage LeRobot',exact:true}).click();
-  await packages.getByRole('heading', {name:'AI models',exact:true}).waitFor();
-  assert.equal(await packages.getByRole('button', {name:'Install AI engine',exact:true}).isEnabled(),true);
-  await packages.getByRole('textbox',{name:'Policy repository',exact:true}).fill('invalid/model');
-  await packages.getByRole('button',{name:'Review download',exact:true}).click();
-  await packages.getByRole('alert').filter({hasText:'This is not a LeRobot policy'}).waitFor();
-  await packages.getByRole('textbox',{name:'Policy repository',exact:true}).fill('test/policy');
-  await packages.getByRole('button',{name:'Review download',exact:true}).click();
-  await packages.getByLabel('Model download review').waitFor();
-  assert.equal(await page.evaluate(()=>window.__workspaceTest.calls.filter(c=>c.command==='download_package_model').length),0,'Review never starts a download');
-  await page.screenshot({ path: join(tmpdir(), 'sourccey-packages.png') });
-  await packages.getByLabel('Model download review').scrollIntoViewIfNeeded();
-  await page.screenshot({ path: join(tmpdir(), 'sourccey-model-download-review.png') });
-  await packages.getByRole('button',{name:'Download model · 4 KB',exact:true}).click();
-  await packages.getByRole('button',{name:'Cancel download',exact:true}).click();
-  await packages.getByRole('button',{name:'Retry download',exact:true}).click();
-  await packages.getByText('Downloaded · Robot compatibility needs checking',{exact:true}).waitFor();
-  assert.equal(await page.evaluate(()=>window.__workspaceTest.active),null,'Downloading never starts robot execution');
-  await packages.getByRole('button',{name:'Remove test/policy',exact:true}).click();
-  await packages.getByRole('button',{name:'Keep model',exact:true}).click();
-  assert.equal(await packages.getByText('Downloaded · Robot compatibility needs checking',{exact:true}).count(),1);
-  await packages.getByRole('button',{name:'Remove test/policy',exact:true}).click();
-  await packages.getByRole('button',{name:'Remove model',exact:true}).click();
-  await packages.getByText('No models downloaded yet.',{exact:true}).waitFor();
-  console.log('PASS reviewed model downloads, cancel, retry, installed content, and explicit removal');
+  console.log('PASS external SLAM integration');
   await packages.getByRole('button', { name: 'Close packages' }).click();
-  console.log('PASS package slots, failed installation, retry, and installed state');
   await page.getByRole('button',{name:'Close settings',exact:true}).click();
   await page.getByRole('button',{name:'Show robot details',exact:true}).click();
   await view("Controls");
-  await robot.getByRole("button",{name:"Teleoperator",exact:true}).click();
-  await page.waitForFunction(()=>{const input=document.querySelector('[aria-label="Left leader port"]');return input&&!input.matches(':disabled');});
-  await robot.getByRole('button',{name:'Find teleoperator'}).click();
-  await robot.getByText(/Both leaders detected/).waitFor();
-  assert.equal(await robot.getByLabel('Left leader port').inputValue(),'COM3');
-  assert.equal(await robot.getByLabel('Right leader port').inputValue(),'COM4');
-  await robot.getByRole('textbox',{name:'Left leader port'}).fill('/dev/ttyACM0');
-  await robot.getByRole('textbox',{name:'Right leader port'}).fill('/dev/ttyACM1');
-  await robot.getByRole('button',{name:'Start teleop',exact:true}).click();
-  await robot.getByRole('button',{name:'Teleop key w',exact:true}).waitFor();
-  await robot.getByRole('button',{name:'Teleop key w',exact:true}).hover();
-  await page.mouse.down(); await page.mouse.up();
-  const releases = await page.evaluate(()=>window.__workspaceTest.calls.filter(c=>c.args?.body?.name==='set_lerobot_teleop_keys'&&c.args.body.arguments.keys.length===0).length);
-  await robot.getByRole("button",{name:"Teleoperator",exact:true}).click();
-  await page.waitForFunction(count=>window.__workspaceTest.calls.filter(c=>c.args?.body?.name==='set_lerobot_teleop_keys'&&c.args.body.arguments.keys.length===0).length>count,releases);
-  await robot.getByRole("button",{name:"Teleoperator",exact:true}).click();
-  await robot.getByRole('button',{name:'Stop robot',exact:true}).click();
-  await page.waitForFunction(()=>window.__workspaceTest.active===null);
-  await robot.getByRole('button',{name:'Replay',exact:true}).click();
-  await robot.getByRole('textbox',{name:'Dataset repository'}).fill('vulcan-studio/towel');
-  await robot.getByRole('button',{name:'Start replay',exact:true}).click();
-  await page.waitForFunction(()=>window.__workspaceTest.active==='replay');
-  await robot.getByRole('button',{name:'Stop robot',exact:true}).click();
-  await robot.getByRole('button',{name:'AI policy',exact:true}).click();
-  await robot.getByLabel('Policy path',{exact:true}).fill('/tmp/policy');
-  await robot.getByRole('textbox',{name:'Policy task',exact:true}).fill('Fold the towel');
-  await robot.getByRole('button',{name:'Start AI policy',exact:true}).click();
-  await page.waitForFunction(()=>window.__workspaceTest.active==='policy');
-  await robot.getByRole('button',{name:'Stop robot',exact:true}).click();
-  await robot.getByRole('button',{name:'Close robotics',exact:true}).click();
-  console.log('PASS installed LeRobot teleop, replay, policy, and stop flows');
   if(!await page.locator('#workspace-navigation').isVisible()) await page.getByRole('button',{name:'Open navigation',exact:true}).click();
   assert.equal(await page.title(),"Vulcan Studio");
   await page.getByRole("button",{name:"Vulcan Studio home"}).waitFor();

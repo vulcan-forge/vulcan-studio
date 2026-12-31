@@ -114,7 +114,7 @@ export const RobotListPage = () => {
                     <div className="flex flex-wrap items-start justify-between gap-4">
                         <div>
                             <h1 className="text-3xl font-bold text-white">Robots</h1>
-                            <p className="mt-2 text-slate-300">Manage the robots configured on this desktop for LAN teleoperation.</p>
+                            <p className="mt-2 text-slate-300">Manage robots saved on this desktop.</p>
                         </div>
                     </div>
                 </div>
@@ -123,10 +123,9 @@ export const RobotListPage = () => {
                     <div className="flex items-start gap-3">
                         <FaNetworkWired className="mt-1 h-4 w-4 shrink-0 text-amber-300" />
                         <div className="min-w-0 flex-1">
-                            <h2 className="text-base font-semibold text-white">LAN Teleop Connection</h2>
+                            <h2 className="text-base font-semibold text-white">LAN Connection</h2>
                             <p className="mt-1 text-sm text-slate-300">
-                                Discover a robot on your network or add it directly with its LAN address, then open Manage Robot to calibrate
-                                and teleoperate it.
+                                Discover a robot on your network or add it directly with its LAN address. Use Sourccey Kiosk for calibration.
                             </p>
                             <div className="mt-4 flex flex-wrap items-end justify-between gap-3">
                                 <button
@@ -169,7 +168,7 @@ export const RobotListPage = () => {
                     </div>
                 ) : robotsToRender.length === 0 ? (
                     <div className="rounded-2xl border-2 border-slate-700 bg-slate-900 p-8 text-center text-slate-300 shadow-xl">
-                        No LAN robots added yet. Add a robot on this desktop, save its LAN address, and you can teleoperate it here.
+                        No LAN robots added yet. Add a robot to save its LAN address.
                         <div className="mt-4 flex flex-wrap justify-center gap-3">
                             <button
                                 type="button"

@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { addOwnedRobot, deleteOwnedRobot } from '@/api/Local/Robot/owned_robot';
 import { upsertRobotTemplate } from '@/api/Local/Robot/robot';
-import { setRemoteConfig } from '@/hooks/Control/remote-config.hook';
+import { defaultRemoteConfig, setRemoteConfig } from '@/hooks/Control/remote-config.hook';
 import { normalizeLanRobotDraft, type LanRobotDraft } from '@/utils/robots/lan-robot';
 
 export const saveLanRobotDraft = async (draft: LanRobotDraft): Promise<string> => {
@@ -12,16 +12,7 @@ export const saveLanRobotDraft = async (draft: LanRobotDraft): Promise<string> =
     };
 
     try {
-        const remoteConfig = {
-            remote_ip: normalized.host,
-            remote_port: '22',
-            left_arm_port: normalized.leftArmPort,
-            right_arm_port: normalized.rightArmPort,
-            keyboard: 'sourccey_keyboard',
-            fps: 30,
-            display_data: false,
-            record_rollout_data: true,
-        };
+        const remoteConfig = { ...defaultRemoteConfig, remote_ip: normalized.host };
 
         await invoke('write_remote_config', {
             nickname: normalized.nickname,

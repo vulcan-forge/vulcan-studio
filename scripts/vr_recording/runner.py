@@ -1,8 +1,7 @@
-"""Run VR teleoperation and recording without modifying the LeRobot checkout."""
+"""Session logic for Studio VR headsets with a caller-supplied robot and dataset writer."""
 
 from __future__ import annotations
 
-import argparse
 import json
 import logging
 import math
@@ -16,25 +15,6 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from lerobot.common.control_utils import connect_keyboard
-from lerobot.configs.dataset import DatasetRecordConfig
-from lerobot.datasets import (
-    LeRobotDataset,
-    VideoEncodingManager,
-    aggregate_pipeline_dataset_features,
-    create_initial_features,
-    safe_stop_image_writer,
-)
-from lerobot.processor import make_default_processors
-from lerobot.robots import RobotConfig, make_robot_from_config
-from lerobot.teleoperators.keyboard.configuration_keyboard import KeyboardTeleopConfig
-from lerobot.teleoperators.keyboard.teleop_keyboard import KeyboardTeleop
-from lerobot.utils.constants import ACTION, OBS_STR
-from lerobot.utils.feature_utils import build_dataset_frame, combine_feature_dicts
-from lerobot.utils.import_utils import register_third_party_plugins
-from lerobot.utils.robot_utils import precise_sleep
-from lerobot.utils.utils import init_logging, log_say
-from lerobot.utils.visualization_utils import init_rerun, log_rerun_data
 
 if __package__:
     from .naming import format_record_repo_id
@@ -45,18 +25,22 @@ else:
     from teleoperator import VRHeadset
 
 
-_LEROBOT_LOG_SAY_PATH = log_say.__code__.co_filename
+def log_say(message, play_sounds=False):
+    logging.info(message)
 
 
-class _LeRobotSpeechRelay(logging.Handler):
-    """Forward the text LeRobot actually logs, without translating episode numbers."""
+_LOG_SAY_PATH = log_say.__code__.co_filename
+
+
+class _SpeechRelay(logging.Handler):
+    """Forward the text Studio logs, without translating episode numbers."""
 
     def __init__(self, headset):
         super().__init__()
         self.headset = headset
 
     def emit(self, record):
-        if record.pathname != _LEROBOT_LOG_SAY_PATH or record.funcName != "log_say":
+        if record.pathname != _LOG_SAY_PATH or record.funcName != "log_say":
             return
         try:
             self.headset.announce(record.getMessage())
@@ -65,12 +49,12 @@ class _LeRobotSpeechRelay(logging.Handler):
 
 
 @contextmanager
-def _forward_lerobot_speech(headset):
+def _forward_speech(headset):
     logger = logging.getLogger()
-    if any(isinstance(handler, _LeRobotSpeechRelay) and handler.headset is headset for handler in logger.handlers):
+    if any(isinstance(handler, _SpeechRelay) and handler.headset is headset for handler in logger.handlers):
         yield
         return
-    handler = _LeRobotSpeechRelay(headset)
+    handler = _SpeechRelay(headset)
     logger.addHandler(handler)
     try:
         yield
@@ -88,67 +72,14 @@ class SessionConfig:
     stop_signal_path: Path
     task_path: Path
     ready_signal_path: Path
-    dataset: DatasetRecordConfig
+    dataset: object
     display_data: bool = False
     play_sounds: bool = True
     name_pattern: str | None = None
 
 
-def _parse_bool(value: str) -> bool:
-    normalized = value.strip().lower()
-    if normalized in {"1", "true", "yes", "on"}:
-        return True
-    if normalized in {"0", "false", "no", "off"}:
-        return False
-    raise argparse.ArgumentTypeError(f"Expected true or false, received {value!r}")
-
-
-def _parse_args() -> SessionConfig:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--robot.remote_ip", dest="remote_ip", required=True)
-    parser.add_argument("--robot.id", dest="robot_id", default="sourccey")
-    parser.add_argument(
-        "--teleop_keyboard.input_state_path",
-        dest="keyboard_state_path",
-        type=Path,
-        required=True,
-    )
-    parser.add_argument("--vr_start_signal_path", type=Path, required=True)
-    parser.add_argument("--vr_stop_signal_path", type=Path, required=True)
-    parser.add_argument("--vr_task_path", type=Path, required=True)
-    parser.add_argument("--vr_ready_signal_path", type=Path, required=True)
-    parser.add_argument("--dataset.repo_id", dest="repo_id", required=True)
-    parser.add_argument("--dataset.num_episodes", dest="num_episodes", type=int, required=True)
-    parser.add_argument("--dataset.episode_time_s", dest="episode_time_s", type=float, required=True)
-    parser.add_argument("--dataset.reset_time_s", dest="reset_time_s", type=float, required=True)
-    parser.add_argument("--dataset.single_task", dest="single_task", required=True)
-    parser.add_argument("--dataset.fps", dest="fps", type=int, default=30)
-    parser.add_argument("--dataset.push_to_hub", dest="push_to_hub", type=_parse_bool, default=False)
-    parser.add_argument("--display_data", type=_parse_bool, default=False)
-    args = parser.parse_args()
-    return SessionConfig(
-        remote_ip=args.remote_ip,
-        robot_id=args.robot_id,
-        keyboard_state_path=args.keyboard_state_path,
-        start_signal_path=args.vr_start_signal_path,
-        stop_signal_path=args.vr_stop_signal_path,
-        task_path=args.vr_task_path,
-        ready_signal_path=args.vr_ready_signal_path,
-        dataset=DatasetRecordConfig(
-            repo_id=args.repo_id,
-            single_task=args.single_task,
-            fps=args.fps,
-            episode_time_s=args.episode_time_s,
-            reset_time_s=args.reset_time_s,
-            num_episodes=args.num_episodes,
-            push_to_hub=args.push_to_hub,
-        ),
-        display_data=args.display_data,
-    )
-
-
 def _stamped_repo_id(base_repo_id: str, task: str, capture_number: int, name_pattern: str | None = None) -> str:
-    """Create the same timestamp/task names without changing DatasetRecordConfig."""
+    """Create a timestamped dataset name for one capture."""
     from datetime import datetime
 
     base = base_repo_id if capture_number == 1 else f"{base_repo_id}-{capture_number}"
@@ -161,33 +92,8 @@ def _stamped_repo_id(base_repo_id: str, task: str, capture_number: int, name_pat
     return f"{base}_{timestamp}{f'_{task_slug}' if task_slug else ''}"
 
 
-def _create_dataset(config: SessionConfig, robot, features: dict, capture_number: int) -> LeRobotDataset:
-    repo_name = config.dataset.repo_id.split("/", 1)[-1]
-    if repo_name.startswith("eval_"):
-        raise ValueError(
-            "Dataset names starting with 'eval_' are reserved for policy evaluation. "
-            "Use a data-collection dataset name instead."
-        )
-    repo_id = _stamped_repo_id(config.dataset.repo_id, config.dataset.single_task, capture_number, config.name_pattern)
-    return LeRobotDataset.create(
-        repo_id,
-        config.dataset.fps,
-        root=config.dataset.root,
-        robot_type=robot.name,
-        features=features,
-        use_videos=config.dataset.video,
-        image_writer_processes=config.dataset.num_image_writer_processes,
-        image_writer_threads=config.dataset.num_image_writer_threads_per_camera * len(robot.cameras),
-        batch_encoding_size=config.dataset.video_encoding_batch_size,
-        camera_encoder=config.dataset.camera_encoder,
-        encoder_threads=config.dataset.encoder_threads,
-        streaming_encoding=config.dataset.streaming_encoding,
-        encoder_queue_maxsize=config.dataset.encoder_queue_maxsize,
-    )
-
-
-def _discard_current_episode(dataset: LeRobotDataset) -> None:
-    """Discard a partial attempt, including video PNGs left by stock LeRobot."""
+def _discard_current_episode(dataset) -> None:
+    """Discard a partial attempt, including video PNGs left by the encoder."""
     episode_index = int(dataset.writer.episode_buffer.get("episode_index", dataset.num_episodes))
     dataset.clear_episode_buffer()
     for camera_key in dataset.meta.camera_keys:
@@ -243,7 +149,7 @@ def _run_with_live_teleop(operation, config, robot, headset, keyboard, events, p
                 headset.start_requested = False
                 headset.stop_requested = False
                 headset.rerecord_requested = False
-                precise_sleep(max(1 / config.dataset.fps - (time.perf_counter() - tick_started), 0))
+                time.sleep(max(1 / config.dataset.fps - (time.perf_counter() - tick_started), 0))
             return pending.result()
         except BaseException:
             events["stop_capture"] = True
@@ -251,18 +157,17 @@ def _run_with_live_teleop(operation, config, robot, headset, keyboard, events, p
             raise
 
 
-@safe_stop_image_writer
 def _record_loop(
     *,
     robot,
     headset: VRHeadset,
-    keyboard: KeyboardTeleop | None,
+    keyboard: object | None,
     events: dict[str, bool],
     fps: int,
     teleop_action_processor,
     robot_action_processor,
     robot_observation_processor,
-    dataset: LeRobotDataset | None = None,
+    dataset: object | None = None,
     control_time_s: float,
     task: str,
     stop_signal_path: Path,
@@ -319,7 +224,7 @@ def _record_loop(
         processed_observation = robot_observation_processor(observation)
         observation_frame = None
         if dataset is not None:
-            observation_frame = build_dataset_frame(dataset.features, processed_observation, prefix=OBS_STR)
+            observation_frame = dataset.observation_frame(processed_observation)
 
         try:
             action = headset.get_action()
@@ -339,14 +244,11 @@ def _record_loop(
         robot.send_action(action_to_send)
 
         if dataset is not None:
-            action_frame = build_dataset_frame(dataset.features, processed_action, prefix=ACTION)
+            action_frame = dataset.action_frame(processed_action)
             dataset.add_frame({**observation_frame, **action_frame, "task": task})
             if not first_frame_recorded and on_first_recorded_frame is not None:
                 first_frame_recorded = True
                 on_first_recorded_frame(observation)
-
-        if display_data:
-            log_rerun_data(observation=processed_observation, action=processed_action, compress_images=False)
 
         elapsed = time.perf_counter() - loop_started_at
         if elapsed > control_interval:
@@ -355,7 +257,7 @@ def _record_loop(
                 1 / elapsed,
                 fps,
             )
-        precise_sleep(max(control_interval - elapsed, 0.0))
+        time.sleep(max(control_interval - elapsed, 0.0))
 
 
 def _apply_capture_settings(config: SessionConfig, payload: str) -> str:
@@ -399,7 +301,7 @@ def _wait_for_capture(
     config: SessionConfig,
     robot,
     headset: VRHeadset,
-    keyboard: KeyboardTeleop | None,
+    keyboard: object | None,
     events: dict[str, bool],
 ) -> str | None:
     desktop_task = None
@@ -478,7 +380,7 @@ def _wait_for_capture(
 
 
 def _announce(config: SessionConfig, message: str) -> None:
-    """LeRobot logs/speaks once; the speech relay forwards that output to VR."""
+    """Studio logs once; the speech relay forwards that output to VR."""
     log_say(message, config.play_sounds)
 
 
@@ -511,10 +413,7 @@ def _record_episodes(config, robot, headset, keyboard, events, dataset, processo
         return _run_with_live_teleop(operation, config, robot, headset, keyboard, events, processors)
 
     with ExitStack() as cleanup:
-        cleanup.enter_context(_forward_lerobot_speech(headset))
-        encoding = VideoEncodingManager(dataset)
-        encoding.__enter__()
-        cleanup.push(lambda *exception: dataset_operation(lambda: encoding.__exit__(*exception)))
+        cleanup.enter_context(_forward_speech(headset))
         while recorded_episodes < config.dataset.num_episodes and not batch_stopped():
             episode_message = f"Recording episode {dataset.num_episodes}"
 
@@ -568,102 +467,3 @@ def _record_episodes(config, robot, headset, keyboard, events, dataset, processo
             headset.stop_requested = False
             headset.rerecord_requested = False
             events["exit_early"] = False
-
-
-def run_session(config: SessionConfig) -> LeRobotDataset | None:
-    init_logging()
-    if config.display_data:
-        init_rerun(session_name="vr-recording")
-
-    register_third_party_plugins()
-    robot_config_class = RobotConfig.get_choice_class("sourccey_client")
-    robot = make_robot_from_config(robot_config_class(remote_ip=config.remote_ip, id=config.robot_id))
-    keyboard = KeyboardTeleop(
-        KeyboardTeleopConfig(id="keyboard", input_state_path=str(config.keyboard_state_path))
-    )
-    headset = VRHeadset()
-    teleop_action_processor, robot_action_processor, robot_observation_processor = make_default_processors()
-    dataset_features = combine_feature_dicts(
-        aggregate_pipeline_dataset_features(
-            pipeline=teleop_action_processor,
-            initial_features=create_initial_features(action=robot.action_features),
-            use_videos=config.dataset.video,
-        ),
-        aggregate_pipeline_dataset_features(
-            pipeline=robot_observation_processor,
-            initial_features=create_initial_features(observation=robot.observation_features),
-            use_videos=config.dataset.video,
-        ),
-    )
-
-    keyboard_connected = False
-    robot_connected = False
-    events = {"stop_recording": False, "exit_early": False, "rerecord_episode": False}
-    last_dataset = None
-    capture_number = 0
-    config.ready_signal_path.unlink(missing_ok=True)
-    with _forward_lerobot_speech(headset):
-        try:
-            headset.connect()
-            keyboard_connected = connect_keyboard(keyboard)
-            robot.connect()
-            robot_connected = True
-            print("VR receiver ready; waiting for headset controls", flush=True)
-
-            while not events["stop_recording"]:
-                task = _wait_for_capture(config, robot, headset, keyboard if keyboard_connected else None, events)
-                if task is None:
-                    break
-                config.dataset.single_task = task
-                capture_number += 1
-                dataset = _create_dataset(config, robot, dataset_features, capture_number)
-                print("VR capture setup complete; waiting for first frame", flush=True)
-
-                events["stop_capture"] = False
-                try:
-                    _record_episodes(
-                        config, robot, headset, keyboard if keyboard_connected else None,
-                        events, dataset,
-                        (teleop_action_processor, robot_action_processor, robot_observation_processor),
-                    )
-                finally:
-                    _run_with_live_teleop(
-                        dataset.finalize, config, robot, headset,
-                        keyboard if keyboard_connected else None, events,
-                        (teleop_action_processor, robot_action_processor, robot_observation_processor),
-                    )
-
-                last_dataset = dataset
-                if config.dataset.push_to_hub and dataset.num_episodes > 0:
-                    dataset.push_to_hub(tags=config.dataset.tags, private=config.dataset.private)
-                print(f"VR capture saved: {dataset.repo_id}", flush=True)
-                headset.recording_phase = "idle"
-                _announce(config, "Recording saved")
-                headset.stop_requested = False
-                headset.rerecord_requested = False
-                events["exit_early"] = False
-                if not events["stop_recording"]:
-                    headset.publish_observation(robot.get_observation())
-        finally:
-            if headset.is_connected:
-                headset.recording_phase = "idle"
-                _announce(config, "Exiting")
-            config.ready_signal_path.unlink(missing_ok=True)
-            if robot_connected and robot.is_connected:
-                try:
-                    robot.send_action(headset.safe_stop_action(headset._last_observation or {}))
-                except Exception:
-                    logging.exception("Could not send final safe-stop action")
-                robot.disconnect()
-            headset.disconnect()
-            if keyboard_connected and keyboard.is_connected:
-                keyboard.disconnect()
-    return last_dataset
-
-
-def main() -> None:
-    run_session(_parse_args())
-
-
-if __name__ == "__main__":
-    main()

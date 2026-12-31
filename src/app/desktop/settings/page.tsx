@@ -3,21 +3,15 @@
 import { LinkButton } from '@/components/Elements/Link/LinkButton';
 import { useDesktopAppUpdateStatus } from '@/hooks/System/desktop-app-update.hook';
 import { useDesktopEnvironmentSettings } from '@/hooks/System/desktop-environment.hook';
-import { useLerobotUpdateStatus } from '@/hooks/System/lerobot-update.hook';
 
 export default function DesktopSettingsPage() {
     const { data: desktopAppUpdateStatus } = useDesktopAppUpdateStatus();
-    const { data: lerobotUpdateStatus } = useLerobotUpdateStatus();
     const { data: desktopEnvironmentSettings } = useDesktopEnvironmentSettings();
-    const lerobotRuntimeSummary = desktopAppUpdateStatus?.updateAvailable
-        ? `App update available: ${desktopAppUpdateStatus.targetVersion ?? 'new version'}`
-        : lerobotUpdateStatus?.state === 'update_available'
-          ? 'lerobot-vulcan runtime update available'
-          : lerobotUpdateStatus?.state === 'custom_build'
-            ? 'lerobot-vulcan runtime is on a custom local build'
-            : lerobotUpdateStatus?.state === 'unknown'
-              ? 'lerobot-vulcan runtime release metadata needs attention'
-              : 'Status: No confirmed updates';
+    const updateSummary = desktopAppUpdateStatus?.updateAvailable
+        ? 'An app update is available'
+        : desktopAppUpdateStatus?.error
+          ? 'Update check unavailable'
+          : 'No confirmed updates';
 
     return (
         <div className="min-h-screen bg-slate-900/30">
@@ -75,7 +69,7 @@ export default function DesktopSettingsPage() {
                         <div>
                             <div className="text-xs font-semibold tracking-[0.2em] text-slate-500 uppercase">Desktop Updates</div>
                             <p className="mt-2 text-sm text-slate-300">
-                                Review desktop app updates and repair or refresh the lerobot-vulcan runtime.
+                                Check for Vulcan Studio updates and review available releases.
                             </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-3">
@@ -85,7 +79,7 @@ export default function DesktopSettingsPage() {
                             >
                                 Open Desktop Updates
                             </LinkButton>
-                            <div className="text-xs text-slate-400">{lerobotRuntimeSummary}</div>
+                            <div className="text-xs text-slate-400">{updateSummary}</div>
                         </div>
                     </div>
                 </div>

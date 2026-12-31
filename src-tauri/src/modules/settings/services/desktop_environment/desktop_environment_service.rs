@@ -394,7 +394,7 @@ impl DesktopEnvironmentService {
     }
 
     fn settings_file_path() -> Result<PathBuf, String> {
-        let cache_dir = DirectoryService::get_lerobot_cache_dir()?;
+        let cache_dir = DirectoryService::studio_cache_dir()?;
         Ok(cache_dir.join("settings").join("desktop_environment.json"))
     }
 }

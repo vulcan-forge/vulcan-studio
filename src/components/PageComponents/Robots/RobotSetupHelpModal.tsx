@@ -15,18 +15,18 @@ const STEPS = [
         icon: FaCompass,
     },
     {
-        title: 'Review the robot config',
-        description: 'Open Manage Robot and confirm the host plus left and right arm ports. You only need to set this up once.',
+        title: 'Review the saved LAN address',
+        description: 'Open Manage Robot and confirm the host address.',
         icon: FaNetworkWired,
     },
     {
-        title: 'Run calibration',
-        description: 'Use the calibration section before teleoperation so movement stays accurate and safe for the operator.',
+        title: 'Set up Sourccey Kiosk',
+        description: 'Calibrate the robot and choose which parts to share in Sourccey Kiosk.',
         icon: FaCheckCircle,
     },
     {
-        title: 'Start teleoperation',
-        description: 'Once the checklist is green, open Teleoperate and start controlling the robot from this desktop.',
+        title: 'Open Studio',
+        description: 'Select the robot in Discover and connect using the universal robot connector.',
         icon: FaGamepad,
     },
 ];

@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from scripts.vr_recording import runner, standard_runner, vulcan_vr_pb2
+from scripts.vr_recording import runner, vulcan_vr_pb2
 from scripts.vr_recording.naming import format_record_repo_id
 from scripts.vr_recording.teleoperator import VRHeadset
 
@@ -110,7 +110,7 @@ class VRAdapterTests(unittest.TestCase):
         self.assertTrue(events["rerecord_episode"])
         robot.get_observation.assert_not_called()
 
-    def test_desktop_name_pattern_does_not_require_lerobot_modifications(self):
+    def test_desktop_name_pattern_uses_custom_pattern(self):
         pattern = "Sourccey-{Task}-{number}-{timestamp}"
         self.assertEqual(
             format_record_repo_id("local/demo", "Fold the Shirt!", 2, "20261022_120000", pattern),
@@ -119,28 +119,7 @@ class VRAdapterTests(unittest.TestCase):
         with patch.dict("os.environ", {"SOURCCEY_RECORD_NAME_PATTERN": pattern}):
             self.assertIn("Sourccey-fold-the-shirt-002-", runner._stamped_repo_id("local/demo", "Fold the Shirt!", 2))
 
-    def test_standard_runner_passes_robot_args_to_stock_lerobot(self):
-        from lerobot.configs.dataset import DatasetRecordConfig
-        from lerobot.scripts import lerobot_record
-
-        def verify_stock_entry_point():
-            self.assertEqual(sys.argv[1:], ["--robot.type=sourccey_client"])
-            dataset = DatasetRecordConfig(repo_id="local/demo", single_task="Fold the Shirt!")
-            dataset.stamp_repo_id()
-            self.assertRegex(dataset.repo_id, r"^local/Sourccey-fold-the-shirt-001-\d{8}_\d{6}$")
-
-        with (
-            patch.object(DatasetRecordConfig, "stamp_repo_id"),
-            patch.object(lerobot_record, "main", side_effect=verify_stock_entry_point),
-            patch.object(sys, "argv", [
-                "standard_runner.py",
-                "--desktop_name_pattern=Sourccey-{Task}-{number}-{timestamp}",
-                "--robot.type=sourccey_client",
-            ]),
-        ):
-            standard_runner.main()
-
-    def test_rerecord_removes_video_frames_left_by_stock_lerobot(self):
+    def test_rerecord_removes_video_frames_left_by_the_encoder(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             frame_dir = runner.Path(temp_dir) / "frames"
             frame_dir.mkdir()
@@ -277,13 +256,12 @@ class VREpisodeFlowTests(unittest.TestCase):
         def discard(_dataset):
             dataset.writer.episode_buffer = {"size": 0}
         spoken = []
-        lerobot_log_say = runner.log_say
+        studio_log_say = runner.log_say
         def speak(message, *_):
             spoken.append(message)
-            lerobot_log_say(message, play_sounds=False)
+            studio_log_say(message, play_sounds=False)
         with (
             self.assertLogs(level="INFO"),
-            patch.object(runner, "VideoEncodingManager", side_effect=lambda _: nullcontext()),
             patch.object(runner, "_record_loop", side_effect=loop),
             patch.object(runner, "_discard_current_episode", side_effect=discard) as discarded,
             patch.object(runner, "log_say", side_effect=speak),
@@ -452,12 +430,12 @@ class VRContinuousTeleopTests(unittest.TestCase):
 
 
 class VRAnnouncementTransportTests(unittest.TestCase):
-    def test_headset_forwards_actual_lerobot_log_say_output_once(self):
+    def test_headset_forwards_actual_studio_log_say_output_once(self):
         headset = VRHeadset()
         messages = ["Recording episode 0", "Reset the environment", "Re-record episode", "Recording episode 0", "Stop recording"]
         with self.assertLogs(level="INFO"):
-            with runner._forward_lerobot_speech(headset):
-                with runner._forward_lerobot_speech(headset):
+            with runner._forward_speech(headset):
+                with runner._forward_speech(headset):
                     for message in messages:
                         runner.log_say(message, play_sounds=False)
                     logging.info("Unrelated encoder status")

@@ -1,5 +1,5 @@
 //! Native application services shared by chat, MCP and authenticated API calls.
-use crate::{packages, services::setup::local_setup_service::LocalSetupService};
+use crate::packages;
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::OnceLock};
 use tauri::{Emitter, Manager};
@@ -14,14 +14,7 @@ fn schema(
 }
 fn definitions() -> Vec<Value> {
     vec![
-    schema("list_packages","Read the actual desktop package catalog, installed runtimes, downloaded policies and SLAM connection. Robot Harness helpers are built into Desktop; LeRobot supports installation; SLAM can run as a verified local package or connect to a local service. Starting live mapping requires operator opt-in in Packages.",json!({}),&[],true),
-    schema("get_package_progress","Read runtime setup and policy download progress/errors. Starting an operation is not completion; poll this tool.",json!({}),&[],true),
-    schema("install_package","Install, repair, remove a managed runtime or add its AI engine. Only the LeRobot installer is currently available. Active robot operations must stop first. Returns started; poll get_package_progress.",json!({"package_id":{"type":"string","enum":["lerobot"]},"action":{"type":"string","enum":["install","repair","ai-engine","remove"]}}),&["package_id","action"],false),
-    schema("preview_package_model","Review a public policy repository. Returns a pinned revision, size, checksums and a download plan ID. Inspect before calling download_package_model.",json!({"package_id":{"type":"string","enum":["lerobot"]},"repo_id":{"type":"string","maxLength":200},"revision":{"type":"string","maxLength":128}}),&["package_id","repo_id"],false),
-    schema("download_package_model","Download a previously reviewed policy plan, never an arbitrary URL. Poll get_package_progress for verification and completion.",json!({"plan_id":{"type":"string","maxLength":100}}),&["plan_id"],false),
-    schema("cancel_package_download","Cancel the active policy download. Verified files remain available for resuming.",json!({}),&[],false),
-    schema("retry_package_download","Resume a failed/cancelled reviewed policy download.",json!({}),&[],false),
-    schema("remove_package_model","Remove a managed downloaded model by catalog ID. Refuses active robot operations.",json!({"model_id":{"type":"string","maxLength":200}}),&["model_id"],false),
+    schema("list_packages","Read desktop packages and SLAM connection status. Live mapping requires operator opt-in.",json!({}),&[],true),
     schema("stop_slam_package","Stop only the Studio-owned SLAM process and save its local map. External services and robot motion are unchanged.",json!({}),&[],false),
     schema("connect_slam_package","Connect the existing local SLAM service on its configured loopback port. Does not launch another hardware consumer.",json!({"port":{"type":"integer","minimum":1024,"maximum":65535}}),&["port"],false),
     schema("disconnect_slam_package","Disconnect the desktop SLAM integration; preserve maps.",json!({}),&[],false),
@@ -165,39 +158,6 @@ pub async fn execute(name: &str, args: &Value) -> Result<Value, String> {
     let string = |key: &str| args[key].as_str().unwrap_or_default().to_owned();
     match name {
         "list_packages" => packages::list_packages(app).await,
-        "get_package_progress" => Ok(
-            json!({"runtime":LocalSetupService::desktop_setup_progress(),"download":packages::models::package_download_status(app)?}),
-        ),
-        "install_package" => {
-            packages::install_package(app, string("package_id"), Some(string("action")))?;
-            Ok(json!({"status":"started","poll":"get_package_progress"}))
-        }
-        "preview_package_model" => serde_json::to_value(
-            packages::models::preview_package_model(
-                app,
-                string("package_id"),
-                string("repo_id"),
-                args["revision"].as_str().map(str::to_owned),
-            )
-            .await?,
-        )
-        .map_err(|e| e.to_string()),
-        "download_package_model" => {
-            packages::models::download_package_model(app, string("plan_id"))?;
-            Ok(json!({"status":"started","poll":"get_package_progress"}))
-        }
-        "cancel_package_download" => {
-            packages::models::cancel_package_download()?;
-            Ok(json!({"status":"cancellation_requested"}))
-        }
-        "retry_package_download" => {
-            packages::models::retry_package_download(app)?;
-            Ok(json!({"status":"started","poll":"get_package_progress"}))
-        }
-        "remove_package_model" => {
-            packages::models::remove_package_model(app, string("model_id")).await?;
-            Ok(json!({"status":"removed"}))
-        }
         "stop_slam_package" => {
             packages::slam::managed::shutdown().await?;
             Ok(json!({"status":"stopped"}))
@@ -331,29 +291,29 @@ mod tests {
             let name = tool["name"].as_str().unwrap();
             assert!(std::ptr::eq(tool, definition(name).unwrap()));
         }
-        assert!(!is_read("install_package"));
+        assert!(!is_read("connect_slam_package"));
         assert!(!is_read("desktop_update"));
         assert!(is_read("list_packages"));
     }
     #[test]
-    fn tool_inputs_cannot_inject_shell_commands_or_arbitrary_installers() {
+    fn tool_inputs_cannot_inject_shell_commands_or_invalid_ports() {
         let install = tools()
             .iter()
-            .find(|t| t["name"] == "install_package")
+            .find(|t| t["name"] == "connect_slam_package")
             .unwrap();
         assert!(super::super::execution::validate_schema(
             &install["inputSchema"],
-            &json!({"package_id":"lerobot","action":"install"})
+            &json!({"port":8080})
         )
         .is_ok());
         assert!(super::super::execution::validate_schema(
             &install["inputSchema"],
-            &json!({"package_id":"arbitrary","action":"install"})
+            &json!({"port":0})
         )
         .is_err());
         assert!(super::super::execution::validate_schema(
             &install["inputSchema"],
-            &json!({"package_id":"lerobot","action":"install","command":"shell"})
+            &json!({"port":8080,"command":"shell"})
         )
         .is_err());
     }

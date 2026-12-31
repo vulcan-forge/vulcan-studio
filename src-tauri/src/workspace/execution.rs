@@ -1,38 +1,22 @@
 //! Shared robot operations for the desktop panel and owner-scoped LLM tools.
-use crate::modules::control::{
-    controllers::remote_control::{
-        remote_inference_controller::RemoteInferenceConfig,
-        remote_replay_controller::RemoteReplayConfig, remote_teleop_controller::RemoteTeleopConfig,
-    },
-    services::remote_control::{
-        remote_inference_service::{RemoteInferenceProcess, RemoteInferenceService},
-        remote_replay_service::{RemoteReplayProcess, RemoteReplayService},
-        remote_teleop_service::{RemoteTeleopProcess, RemoteTeleopService},
-    },
-};
-use crate::{
-    database::connection::DatabaseManager, services::setup::local_setup_service::LocalSetupService,
-};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     sync::{Mutex, OnceLock},
 };
-use tauri::{AppHandle, Listener, Manager};
+use tauri::{AppHandle};
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 #[derive(Default)]
 struct History {
     events: VecDeque<Value>,
     actions: VecDeque<Value>,
-    active: Option<String>,
     connected: bool,
     ip: Option<String>,
     endpoint: Option<Value>,
     last_link_event: Option<Value>,
     next_restore: Option<std::time::Instant>,
     status: Option<String>,
-    key_generation: u64,
 }
 static HISTORY: OnceLock<Mutex<HashMap<String, History>>> = OnceLock::new();
 // Only session lifecycle changes share this lock. Never block a stop on a handshake.
@@ -46,11 +30,11 @@ impl Drop for PackageMaintenance {
 /// Serializes runtime maintenance with controller starts. Stop remains available.
 pub fn package_maintenance() -> Result<PackageMaintenance, String> {
     let _guard = OPERATION.try_lock().map_err(|_| "A robot command is in progress. Try again.")?;
-    if super::camera_teleop::blocks_maintenance() || history().values().any(|h| h.active.is_some()) {
-        return Err("Stop active robot operations before changing installed packages or models.".into());
+    if super::camera_teleop::blocks_maintenance() {
+        return Err("Stop active robot operations before a desktop update.".into());
     }
     if PACKAGE_MAINTENANCE.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return Err("A package operation is already in progress.".into());
+        return Err("A desktop update is already in progress.".into());
     }
     Ok(PackageMaintenance)
 }
@@ -73,9 +57,8 @@ pub(super) async fn detach_workspace(id: &str) {
     let (Some(ip), Ok(handle)) = (ip, app()) else { return };
     let result = super::robot_io::request(&handle, "suspend", json!({"ipAddress":ip})).await;
     super::camera_teleop::stop(id, "Workspace detached.").await;
-    let stopped = stop_lerobot(&handle, id).await;
     record(id, "workspace_link", "detached",
-        json!({"releaseError":result.err(),"operationError":stopped.err()}), false);
+        json!({"releaseError":result.err()}), false);
 }
 
 pub(super) fn connected_endpoints() -> HashMap<String, Value> {
@@ -108,26 +91,30 @@ pub fn initialize(handle: AppHandle) {
     if APP.set(handle.clone()).is_err() {
         return;
     }
-    let monitor = handle.clone();
+    let monitor = handle;
     tauri::async_runtime::spawn(async move {
         let mut timer = tokio::time::interval(std::time::Duration::from_millis(500));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             timer.tick().await;
             super::camera_teleop::watchdog().await;
+            // Keep the watchdog active without polling a disconnected worker.
+            if !history().values().any(|h| h.connected) {
+                continue;
+            }
             let data = super::robot_io::request(&monitor, "status", json!({})).await;
             let connections = data
                 .as_ref()
                 .ok()
                 .and_then(|v| v["connections"].as_array())
-                .cloned()
+                .map(Vec::as_slice)
                 .unwrap_or_default();
-            let watched: Vec<(String, Option<String>, Option<String>)> = history()
+            let watched: Vec<(String, Option<String>)> = history()
                 .iter()
                 .filter(|(_, h)| h.connected)
-                .map(|(id, h)| (id.clone(), h.ip.clone(), h.active.clone()))
+                .map(|(id, h)| (id.clone(), h.ip.clone()))
                 .collect();
-            for (id, ip, active) in watched {
+            for (id, ip) in watched {
                 let connection = connections
                     .iter()
                     .find(|c| c["ipAddress"].as_str() == ip.as_deref());
@@ -157,26 +144,6 @@ pub fn initialize(handle: AppHandle) {
                         "lastObservationError":connection.map(|c| &c["lastObservationError"])
                     }), false);
                 }
-                if active.is_some()
-                    && connection.is_none_or(|c| {
-                        c["commandReady"] == false || c["observationAgeSeconds"]
-                            .as_f64()
-                            .is_none_or(|age| age > 2.0)
-                    })
-                {
-                    let result = stop_lerobot(&monitor, &id).await;
-                    record(
-                        &id,
-                        "lerobot_link_loss",
-                        if result.is_ok() {
-                            "stopped"
-                        } else {
-                            "stop_failed"
-                        },
-                        json!({"message":result.err().unwrap_or_else(||"Local process stopped after observation loss".into())}),
-                        false,
-                    );
-                }
                 // A living worker owns all socket retries, even while stale.
                 if connection.is_none() && data.is_ok() {
                     recover_missing_worker(&monitor, &id, ip.as_deref()).await;
@@ -184,40 +151,6 @@ pub fn initialize(handle: AppHandle) {
             }
         }
     });
-    for event_name in [
-        "teleop-log",
-        "replay-log",
-        "inference-log",
-        "teleop-process-shutdown",
-        "replay-process-shutdown",
-        "inference-process-shutdown",
-    ] {
-        let label = event_name.to_owned();
-        handle.listen(event_name, move |event| {
-            let value: Value = serde_json::from_str(event.payload()).unwrap_or(Value::Null);
-            if let Some(line) = value.as_str() {
-                if let Some((id, message)) = line.strip_prefix('[').and_then(|s| s.split_once("] "))
-                {
-                    record(
-                        id,
-                        &label,
-                        "log",
-                        json!({"message":message.chars().take(2000).collect::<String>()}),
-                        false,
-                    );
-                    if line.contains("process terminated")
-                        || line.contains("process Terminated")
-                        || line.contains("process exited")
-                    {
-                        history().entry(id.into()).or_default().active = None;
-                    }
-                }
-            } else if let Some(id) = value["nickname"].as_str() {
-                history().entry(id.into()).or_default().active = None;
-                record(id, &label, "process_exit", value.clone(), false);
-            }
-        });
-    }
 }
 pub(super) fn record(id: &str, operation: &str, status: &str, detail: Value, action: bool) {
     let entry = json!({"id":uuid::Uuid::new_v4().to_string(),"at":chrono::Utc::now().timestamp_millis(),"operation":operation,"status":status,"detail":detail});
@@ -234,40 +167,6 @@ pub(super) fn record(id: &str, operation: &str, status: &str, detail: Value, act
         }
     }
 }
-pub async fn lerobot_installed() -> bool {
-    let Ok(app) = app() else {
-        return false;
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        LocalSetupService::check_status(&app).is_ok_and(|s| s.installed)
-    })
-    .await
-    .unwrap_or(false)
-}
-// Setup can involve a slow environment probe. Never hold up telemetry or SSH
-// readiness checks for it. Operations still verify the installation directly.
-async fn package_status_for_display() -> bool {
-    #[derive(Default)]
-    struct Cache {
-        checked: Option<std::time::Instant>,
-        installed: bool,
-        refreshing: bool,
-    }
-    static CACHE: OnceLock<tokio::sync::Mutex<Cache>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    let mut state = cache.lock().await;
-    if !state.refreshing && state.checked.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(5)) {
-        state.refreshing = true;
-        tauri::async_runtime::spawn(async move {
-            let installed = lerobot_installed().await;
-            let mut state = cache.lock().await;
-            state.installed = installed;
-            state.checked = Some(std::time::Instant::now());
-            state.refreshing = false;
-        });
-    }
-    state.installed
-}
 pub fn is_tool(name: &str) -> bool {
     matches!(
         name,
@@ -282,16 +181,7 @@ pub fn is_tool(name: &str) -> bool {
             | "release_robot"
             | "step_robot_joint"
             | "stop_robot"
-            | "list_lerobot_datasets"
-            | "list_lerobot_models"
-            | "start_lerobot_teleop"
-            | "set_lerobot_teleop_keys"
-            | "start_lerobot_replay"
-            | "start_lerobot_policy"
     )
-}
-pub fn requires_lerobot(name: &str) -> bool {
-    name.contains("lerobot")
 }
 pub fn is_mutating(name: &str) -> bool {
     matches!(
@@ -302,10 +192,6 @@ pub fn is_mutating(name: &str) -> bool {
             | "release_robot"
             | "step_robot_joint"
             | "stop_robot"
-            | "start_lerobot_teleop"
-            | "set_lerobot_teleop_keys"
-            | "start_lerobot_replay"
-            | "start_lerobot_policy"
     )
 }
 fn schema(name: &str, description: &str, fields: Value, required: &[&str]) -> Value {
@@ -315,31 +201,20 @@ fn schema(name: &str, description: &str, fields: Value, required: &[&str]) -> Va
     needs.extend(required);
     json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":needs,"additionalProperties":false},"annotations":{"readOnlyHint":!is_mutating(name),"destructiveHint":is_mutating(name),"openWorldHint":false}})
 }
-pub fn tools(lerobot: bool) -> Vec<Value> {
-    let mut tools = vec![
+pub fn tools() -> Vec<Value> {
+    vec![
         schema("connect_robot","Verify a robot's live observation and command links. Does not move the robot.",json!({}),&[]),
         schema("disconnect_robot","Stop local execution and disconnect this robot.",json!({}),&[]),
-        schema("get_robot_observations","Read all reported joint/base state, sensors, camera metadata, telemetry, freshness and running operation. History is fetched separately unless requested.",json!({"include_history":{"type":"boolean"}}),&[]),
-        schema("get_robot_capabilities","Inspect advertised motion support and installed package capabilities before choosing a tool.",json!({"joint_feedback":{"type":"boolean"}}),&[]),
+        schema("get_robot_observations","Read all reported joint/base state, sensors, camera metadata, telemetry, freshness. History is fetched separately unless requested.",json!({"include_history":{"type":"boolean"}}),&[]),
+        schema("get_robot_capabilities","Inspect advertised motion support before choosing a tool.",json!({"joint_feedback":{"type":"boolean"}}),&[]),
         schema("get_robot_actions","Read bounded action history including failed and successful requests.",json!({"limit":{"type":"integer","minimum":1,"maximum":50}}),&[]),
-        schema("get_robot_events","Read connection, action, error and LeRobot process events.",json!({"limit":{"type":"integer","minimum":1,"maximum":50}}),&[]),
+        schema("get_robot_events","Read connection, action and error events.",json!({"limit":{"type":"integer","minimum":1,"maximum":50}}),&[]),
         schema("get_robot_camera","Read a fresh camera JPEG. Omit if_frame_id for a snapshot. For previews pass initial, then the returned frameId. An unchanged reply omits the JPEG.",json!({"camera":{"type":"string","maxLength":80},"if_frame_id":{"type":"string","maxLength":32}}),&["camera"]),
         schema("drive_robot","Send a bounded base or lift movement; requires fresh observations and advertised hardware support. Sent is not proof of movement.",json!({"link_epoch":{"type":"string","maxLength":64},"direction":{"type":"string","enum":["forward","backward","left","right","turn_left","turn_right","up","down"]},"speed":{"type":"number","minimum":0.05,"maximum":1},"duration_ms":{"type":"integer","minimum":100,"maximum":1000},"controller_id":{"type":"string","maxLength":100},"sequence":{"type":"integer","minimum":0,"maximum":9007199254740991u64}}),&["direction"]),
         schema("release_robot","Release a manual controller without disarming robot actions. Controller and sequence fence delayed input.",json!({"controller_id":{"type":"string","maxLength":100},"sequence":{"type":"integer","minimum":0,"maximum":9007199254740991u64}}),&["controller_id","sequence"]),
         schema("step_robot_joint","Send one calibrated joint target (-100..100, gripper 0..100) or one relative delta (up to ten units). Use exactly one. jog_direction is only for a bounded held jog.",json!({"link_epoch":{"type":"string","maxLength":64},"side":{"type":"string","enum":["left","right"]},"joint":{"type":"string","enum":["shoulder_pan","shoulder_lift","elbow_flex","wrist_flex","wrist_roll","gripper"]},"delta":{"type":"number","minimum":-10,"maximum":10},"waypoint":{"type":"number","minimum":-100,"maximum":100},"target":{"type":"number","minimum":-100,"maximum":100},"jog_direction":{"type":"number","enum":[-1,1]}}),&["side","joint"]),
-        schema("stop_robot","Stop local teleop, replay or policy processes and send stop_motion to the host. Inspect reported state to confirm physical stopping.",json!({}),&[]),
-    ];
-    if lerobot {
-        tools.extend([
-        schema("list_lerobot_datasets","List installed local replay datasets and their episode counts.",json!({}),&[]),
-        schema("list_lerobot_models","List downloaded package policies and cached local models. Package policies include pinned revisions and declared observation/action features; downloading is not proof of robot compatibility.",json!({}),&[]),
-        schema("start_lerobot_teleop","Start installed LeRobot teleoperation with explicitly selected leader serial ports. Requires the standard Sourccey 5555/5556 transport.",json!({"left_arm_port":{"type":"string"},"right_arm_port":{"type":"string"},"fps":{"type":"integer","minimum":1,"maximum":120}}),&["left_arm_port","right_arm_port"]),
-        schema("set_lerobot_teleop_keys","Set or release the keyboard input for an active LeRobot teleop session. Empty keys releases all input.",json!({"keys":{"type":"array","items":{"type":"string"},"maxItems":8}}),&["keys"]),
-        schema("start_lerobot_replay","Replay one local dataset episode through installed LeRobot. Requires standard Sourccey ports.",json!({"repo_id":{"type":"string"},"root":{"type":"string"},"episode":{"type":"integer","minimum":0},"fps":{"type":"integer","minimum":1,"maximum":120}}),&["repo_id","episode"]),
-        schema("start_lerobot_policy","Run an installed LeRobot policy for a bounded duration with an explicit task. Requires standard Sourccey ports.",json!({"model_path":{"type":"string"},"task":{"type":"string","maxLength":1000},"duration_s":{"type":"number","minimum":1,"maximum":600},"fps":{"type":"integer","minimum":1,"maximum":120}}),&["model_path","task"]),
-    ]);
-    }
-    tools
+        schema("stop_robot","Stop local camera teleoperation and send stop_motion to the host. Inspect reported state to confirm physical stopping.",json!({}),&[]),
+    ]
 }
 // Only the immutable, Studio-authored definitions belong here. Tool listings
 // are still built separately so each turn can narrow its own capabilities.
@@ -367,7 +242,7 @@ pub(super) fn index_tools(definitions: Vec<Value>) -> ToolIndex {
 }
 
 static DEFINITIONS: std::sync::LazyLock<ToolIndex> =
-    std::sync::LazyLock::new(|| index_tools(tools(true)));
+    std::sync::LazyLock::new(|| index_tools(tools()));
 
 fn validate(name: &str, args: &Value) -> Result<(), String> {
     let definition = DEFINITIONS.get(name)
@@ -383,15 +258,6 @@ fn validate(name: &str, args: &Value) -> Result<(), String> {
         {
             return Err("Choose one valid joint target or nonzero delta".into());
         }
-    }
-    if name == "set_lerobot_teleop_keys"
-        && args["keys"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| !["w", "a", "s", "d", "q", "e", "r", "f"].contains(&v.as_str().unwrap_or("")))
-    {
-        return Err("Unsupported teleop key".into());
     }
     Ok(())
 }
@@ -465,12 +331,10 @@ pub(super) fn target(robot: &Value) -> Result<(&str, &str), String> {
     }
     Ok((id, ip))
 }
-pub(super) async fn camera_guard(id:&str) -> Result<tokio::sync::MutexGuard<'static, ()>,String> {
+pub(super) async fn camera_guard() -> Result<tokio::sync::MutexGuard<'static, ()>,String> {
     let guard=OPERATION.lock().await;
-    if PACKAGE_MAINTENANCE.load(std::sync::atomic::Ordering::SeqCst)
-        || LocalSetupService::desktop_setup_progress().running
-        || history().get(id).is_some_and(|h|h.active.is_some()) {
-        return Err("Finish package maintenance or the current robot operation first.".into());
+    if PACKAGE_MAINTENANCE.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("Finish the desktop update first.".into());
     }
     Ok(guard)
 }
@@ -507,9 +371,7 @@ pub(super) async fn binary_preview(robot: &Value, args: &Value, target_fps: Opti
     let mut request = camera_request(id, ip, args)?;
     request["afterSample"] = json!(after);
     request["minIntervalMs"] = json!(interval);
-    if history().get(id).is_some_and(|h| h.active.is_none()) {
-        request["targetFps"] = json!(target_fps.map(|fps| fps.clamp(1, 15)));
-    }
+    request["targetFps"] = json!(target_fps.map(|fps| fps.clamp(1, 15)));
     super::robot_io::preview(&app()?, request).await
 }
 
@@ -573,35 +435,18 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
             json!({"actions":items})
         });
     }
-    // Empty keyboard input always releases controls, including after link loss.
-    if name == "set_lerobot_teleop_keys"
-        && args["keys"].as_array().is_some_and(|keys| keys.is_empty())
-    {
-        RemoteTeleopService::update_keyboard_state(id, &[])?;
-        history().entry(id.into()).or_default().key_generation += 1;
-        return Ok(json!({"status":"input_released"}));
-    }
-    let installed = if requires_lerobot(name) {
-        lerobot_installed().await
-    } else if matches!(name, "get_robot_capabilities" | "get_robot_observations") {
-        package_status_for_display().await
-    } else {
-        false
-    };
-    if requires_lerobot(name) && !installed {
-        return Err("Install the LeRobot package before using this tool.".into());
-    }
     if matches!(name, "get_robot_capabilities" | "get_robot_observations") {
         let connection = if target(robot).is_ok() {
             live_for(robot, args["joint_feedback"] == true).await.ok()
         } else {
             None
         };
+        let active_operation = super::camera_teleop::occupied(id).await.then_some("camera_teleop");
         let h = history();
         let entry = h.get(id);
         return Ok(
-            json!({"robotId":id,"connection":connection,"reportedRobot":robot,"lerobotInstalled":installed,
-            "executionTransport":robot["bridgeId"]=="desktop-lan","activeOperation":entry.and_then(|h| h.active.clone()),
+            json!({"robotId":id,"connection":connection,"reportedRobot":robot,
+            "executionTransport":robot["bridgeId"]=="desktop-lan","activeOperation":active_operation,
             "actions":if args["include_history"]==true{entry.map(|h| &h.actions).cloned().unwrap_or_default()}else{VecDeque::new()},"events":if args["include_history"]==true{entry.map(|h| &h.events).cloned().unwrap_or_default()}else{VecDeque::new()}}),
         );
     }
@@ -635,9 +480,6 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
     if matches!(name, "stop_robot" | "disconnect_robot") {
         super::camera_teleop::stop(id,"Robot stopped.").await;
         let mut errors = vec![];
-        if let Err(error) = stop_lerobot(&app, id).await {
-            errors.push(error);
-        }
         if let Err(error) = super::robot_io::request(
             &app,
             "control",
@@ -663,39 +505,6 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
             json!({"status":if errors.is_empty(){"stop_sent"}else{"stop_incomplete"},"errors":errors,"physicalStopConfirmed":false}),
         );
     }
-    if name == "list_lerobot_datasets" {
-        return serde_json::to_value(RemoteReplayService::discover_datasets()?)
-            .map_err(|e| e.to_string());
-    }
-    if name == "list_lerobot_models" {
-        use crate::modules::ai_model::services::ai_model_service::{
-            AiModelFilters, AiModelService,
-        };
-        let db = app
-            .try_state::<DatabaseManager>()
-            .ok_or("Desktop database is unavailable")?
-            .get_connection()
-            .clone();
-        let service = AiModelService::new(db);
-        service
-            .sync_ai_models_from_cache()
-            .await
-            .map_err(|e| e.to_string())?;
-        let models = service
-            .get_ai_models_paginated(
-                AiModelFilters {},
-                crate::utils::pagination::PaginationParameters {
-                    page: Some(1),
-                    page_size: Some(100),
-                },
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        let mut result = crate::packages::installed_models(&app)?;
-        result.retain(|m| m["status"] == "downloaded");
-        result.extend(models.data.into_iter().filter_map(|m| serde_json::to_value(m).ok()));
-        return Ok(json!(result));
-    }
     // The worker checks the observation's age at read time. Avoid fetching
     // the entire status payload again for every camera and every frame.
     if name == "get_robot_camera" {
@@ -718,55 +527,16 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
             "step_robot_joint" => args["side"].as_str().unwrap_or_default(),
             _ => "",
         };
-        if (!part.is_empty() && !parts.iter().any(|p| p == part))
-            || (requires_lerobot(name) && profile["revision"] != "sourccey-p3-v1") {
+        if !part.is_empty() && !parts.iter().any(|p| p == part) {
             return Err("Operation unavailable for this robot profile.".into());
         }
-    }
-    if requires_lerobot(name) && connection["commandsEnabled"] != true {
-        return Err("The robot host must advertise protocol 3 command expiry and stop support before LeRobot execution.".into());
     }
     let _operation = OPERATION.lock().await;
     if super::camera_teleop::occupied(id).await {
         return Err("Stop Teleoperator before using another controller.".into());
     }
-    if PACKAGE_MAINTENANCE.load(std::sync::atomic::Ordering::SeqCst)
-        || LocalSetupService::desktop_setup_progress().running {
-        return Err("Wait for package maintenance to finish before starting robot commands.".into());
-    }
-    if name == "set_lerobot_teleop_keys" {
-        if history().get(id).and_then(|h| h.active.as_deref()) != Some("teleop") {
-            return Err("Start LeRobot teleop first".into());
-        }
-        let keys: Vec<String> = args["keys"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|v| v.as_str().map(String::from))
-            .collect();
-        RemoteTeleopService::update_keyboard_state(id, &keys)?;
-        let generation = {
-            let mut h = history();
-            let entry = h.entry(id.into()).or_default();
-            entry.key_generation += 1;
-            entry.key_generation
-        };
-        let key_id = id.to_owned();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-            if history()
-                .get(&key_id)
-                .is_some_and(|h| h.key_generation == generation)
-            {
-                let _ = RemoteTeleopService::update_keyboard_state(&key_id, &[]);
-            }
-        });
-        return Ok(json!({"status":"input_updated","keys":keys}));
-    }
-    if history().get(id).and_then(|h| h.active.as_ref()).is_some() {
-        return Err(
-            "Stop the running LeRobot operation before starting another controller.".into(),
-        );
+    if PACKAGE_MAINTENANCE.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("Wait for maintenance to finish before starting robot commands.".into());
     }
     if matches!(name, "drive_robot" | "step_robot_joint") {
         let mut control = if name == "drive_robot" {
@@ -793,139 +563,7 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
         )
         .await;
     }
-    if robot["commandPort"].as_u64().unwrap_or(5555) != 5555
-        || robot["observationPort"].as_u64().unwrap_or(5556) != 5556
-    {
-        return Err("LeRobot requires robot command port 5555 and observation port 5556. Manual controls support advertised ports.".into());
-    }
-    let db = app
-        .try_state::<DatabaseManager>()
-        .ok_or("Desktop database is unavailable")?
-        .get_connection()
-        .clone();
-    let fps = args["fps"].as_i64().unwrap_or(30) as i32;
-    let operation = match name {
-        "start_lerobot_teleop" => "teleop",
-        "start_lerobot_replay" => "replay",
-        "start_lerobot_policy" => "policy",
-        _ => return Err("Unknown robot execution operation".into()),
-    };
-    history().entry(id.into()).or_default().active = Some(operation.into());
-    let started = async {
-        Ok::<_, String>(match name {
-            "start_lerobot_teleop" => (
-                "teleop",
-                RemoteTeleopService::start_teleop(
-                    app.clone(),
-                    db,
-                    &app.state::<RemoteTeleopProcess>(),
-                    RemoteTeleopConfig {
-                        nickname: id.into(),
-                        remote_ip: ip.into(),
-                        left_arm_port: args["left_arm_port"].as_str().unwrap().into(),
-                        right_arm_port: args["right_arm_port"].as_str().unwrap().into(),
-                        keyboard: "sourccey_keyboard".into(),
-                        fps,
-                        display_data: false,
-                    },
-                )
-                .await?,
-            ),
-            "start_lerobot_replay" => (
-                "replay",
-                RemoteReplayService::start_replay(
-                    app.clone(),
-                    db,
-                    &app.state::<RemoteReplayProcess>(),
-                    RemoteReplayConfig {
-                        nickname: id.into(),
-                        remote_ip: ip.into(),
-                        repo_id: args["repo_id"].as_str().unwrap().into(),
-                        root: args["root"].as_str().map(String::from),
-                        episode: args["episode"].as_i64().unwrap(),
-                        fps,
-                        play_sounds: false,
-                    },
-                )
-                .await?,
-            ),
-            "start_lerobot_policy" => (
-                "policy",
-                RemoteInferenceService::start_inference(
-                    app.clone(),
-                    db,
-                    &app.state::<RemoteInferenceProcess>(),
-                    RemoteInferenceConfig {
-                        nickname: id.into(),
-                        remote_ip: ip.into(),
-                        model_path: args["model_path"].as_str().unwrap().into(),
-                        single_task: args["task"].as_str().unwrap().into(),
-                        fps,
-                        episode_time_s: Some(args["duration_s"].as_f64().unwrap_or(30.0)),
-                        display_data: false,
-                        display_ip: None,
-                        display_port: None,
-                        display_compressed_images: true,
-                    },
-                )
-                .await?,
-            ),
-            _ => return Err("Unknown robot execution operation".into()),
-        })
-    }
-    .await;
-    let (operation, message) = match started {
-        Ok(started) => started,
-        Err(error) => {
-            history().entry(id.into()).or_default().active = None;
-            return Err(error);
-        }
-    };
-    Ok(
-        json!({"status":"process_started","operation":operation,"message":message,"physicalExecutionConfirmed":false}),
-    )
-}
-async fn stop_lerobot(app: &AppHandle, id: &str) -> Result<(), String> {
-    let _guard = OPERATION.lock().await;
-    let active = history().get(id).and_then(|h| h.active.clone());
-    if active.is_none() {
-        return Ok(());
-    }
-    let db = app
-        .try_state::<DatabaseManager>()
-        .ok_or("Desktop database is unavailable")?
-        .get_connection()
-        .clone();
-    match active.as_deref() {
-        Some("teleop") => {
-            RemoteTeleopService::update_keyboard_state(id, &[])?;
-            RemoteTeleopService::stop_immediately(
-                app,
-                db,
-                &app.state::<RemoteTeleopProcess>(),
-                id,
-            )?;
-        }
-        Some("replay") => {
-            RemoteReplayService::stop_immediately(
-                app,
-                db,
-                &app.state::<RemoteReplayProcess>(),
-                id,
-            )?;
-        }
-        Some("policy") => {
-            RemoteInferenceService::stop_immediately(
-                app,
-                db,
-                &app.state::<RemoteInferenceProcess>(),
-                id,
-            )?;
-        }
-        _ => {}
-    }
-    history().entry(id.into()).or_default().active = None;
-    Ok(())
+    Err("Unknown robot operation".into())
 }
 
 #[cfg(test)]
@@ -985,51 +623,17 @@ mod tests {
         ] {
             assert!(validate("drive_robot", &args).is_err());
         }
-        assert!(validate(
-            "set_lerobot_teleop_keys",
-            &json!({"robot_id":"test","keys":["shell"]})
-        )
-        .is_err());
-        assert!(validate(
-            "start_lerobot_policy",
-            &json!({"robot_id":"test","model_path":"a/b","task":"fold","duration_s":1000})
-        )
-        .is_err());
     }
     #[test]
-    fn base_tools_remain_available_without_the_package() {
-        let base = tools(false);
+    fn connector_tools_are_available() {
+        let base = tools();
         assert!(base.iter().any(|t| t["name"] == "get_robot_observations"));
         assert!(base.iter().any(|t| t["name"] == "drive_robot"));
-        assert!(!base.iter().any(|t| t["name"] == "start_lerobot_policy"));
-        assert!(tools(true)
-            .iter()
-            .any(|t| t["name"] == "start_lerobot_replay"));
-    }
-    #[tokio::test]
-    async fn package_gate_is_enforced_before_any_execution() {
-        let result = execute(
-            &json!({"id":"test"}),
-            "start_lerobot_policy",
-            &json!({"robot_id":"test","model_path":"model","task":"fold"}),
-        )
-        .await;
-        assert!(result.unwrap_err().contains("Install the LeRobot"));
     }
 }
 
 pub async fn shutdown() {
     super::camera_teleop::disarm_on_exit().await;
-    let ids: Vec<String> = history()
-        .iter()
-        .filter(|(_, h)| h.active.is_some())
-        .map(|(id, _)| id.clone())
-        .collect();
-    if let Ok(app) = app() {
-        for id in ids {
-            let _ = stop_lerobot(&app, &id).await;
-        }
-    }
     super::camera_teleop::wait_for_export().await;
 }
 

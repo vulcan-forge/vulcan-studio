@@ -2,6 +2,7 @@
 import { Pin } from "lucide-react";
 import { CameraDiagnostics, monitorPreview } from "./camera-diagnostics";
 import styles from "./camera-priority.module.css";
+import { previewRenderer } from "../lib/camera-renderer";
 import { currentPreview, previewLoadMs, previewPacer, readPreview, type PreviewCursor } from "../lib/camera-preview";
 import {robotAccess} from "../../../packages/sdk/connector";
 import {FollowButton,FollowPanel} from "./follow-panel";
@@ -11,9 +12,7 @@ import { LidarView } from "./manual-instruments";
 import { useLinkGrace, DriveToolbar, useDriveKeyboard, useDriveDefault, driveLevels } from "./drive-toolbar";
 import { StudioTab, StudioTabButtons } from "./studio-tabs";
 import { RobotLogs, ActivityList } from "./robot-activity";
-import { InstallLeRobot,SshSettings } from "./ssh-settings";
-
-import { LeaderSetup } from "./leader-setup";
+import { SshSettings } from "./ssh-settings";
 import { StartActions } from "./start-actions";
 import { HardwareStatus, Identity, robotIdentity, cameraKeys } from "./station-overview";
 import { Diagnostics, SectionTabs } from "./robot-sections";
@@ -36,6 +35,7 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
   useEffect(() => { pace.prioritize(priority); }, [pace, priority]);
   const tile = useRef<HTMLElement>(null);
   const image = useRef<HTMLImageElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
   const previous = useRef<string | undefined>(undefined);
   const url = useRef<string | undefined>(undefined);
   useEffect(() => () => {
@@ -46,7 +46,11 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
   const [hasFrame, setHasFrame] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    if (!active || !tile.current) return;
+    const screen = canvas.current;
+    const picture = image.current;
+    if (!active || !tile.current || !picture || !screen) return;
+    const renderer = previewRenderer(screen);
+    const displayed = () => !screen.hidden || (!picture.hidden && picture.complete && picture.naturalWidth > 0);
     const controller = new AbortController();
     const observerSupported = typeof IntersectionObserver !== "undefined";
     let visible = still || !observerSupported;
@@ -73,7 +77,7 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
       if (clockErrorMs === undefined || !stats?.measuring()) return;
       paint = requestAnimationFrame(() => {
         paint = undefined;
-        if (ready() && image.current && !image.current.hidden) stats.presented(capturedAt, clockErrorMs);
+        if (ready() && displayed()) stats.presented(capturedAt, clockErrorMs);
       });
     };
     const next = async () => {
@@ -85,11 +89,10 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
       let delay = retry;
       try {
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(1800)]);
-        const displayed = !!image.current?.complete && image.current.naturalWidth > 0;
-        const known = displayed ? frameId : undefined;
+        const known = displayed() ? frameId : undefined;
         const data = await readPreview(id, name, known, still, signal, pace.targetFps(), cursor);
         cursor = undefined;
-        bytes = data.jpeg?.size ?? data.jpegBase64?.length ?? 0;
+        bytes = data.jpeg?.byteLength ?? data.jpegBase64?.length ?? 0;
         const advance = (loadMs: number, unchanged: boolean) => {
           delay = pace.delay(loadMs, bytes, unchanged);
           if (data.event) {
@@ -110,27 +113,46 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
           }
           return true;
         };
-        if (obsolete() || !image.current) return;
+        if (obsolete()) return;
         let unchanged = !!data.unchanged;
         if (unchanged) {
           if (!known || data.frameId !== known) throw new Error("Camera preview is out of sync.");
         } else {
           if (!data.jpeg && !data.jpegBase64) throw new Error("Missing camera image.");
-          unchanged = displayed && !data.jpeg && previous.current === data.jpegBase64;
+          unchanged = displayed() && !data.jpeg && previous.current === data.jpegBase64;
           if (!unchanged) {
-            // Decode before replacing the last good image. Never queue a
-            // second read while the current JPEG is being decoded.
-            const nextUrl = data.jpeg ? URL.createObjectURL(data.jpeg) : undefined;
-            const candidate = new window.Image();
-            try {
-              candidate.src = nextUrl ?? "data:image/jpeg;base64," + data.jpegBase64;
-              await candidate.decode();
-              if (obsolete() || !image.current) return;
-              image.current.src = candidate.src;
-              if (url.current) URL.revokeObjectURL(url.current);
-              url.current = nextUrl;
-            } finally {
-              if (nextUrl && url.current !== nextUrl) URL.revokeObjectURL(nextUrl);
+            // Only event-driven Kiosk previews use the accelerated route.
+            // Snapshots and legacy feeds retain the browser image path.
+            const result = data.event && data.jpeg
+              ? await renderer.draw(data.jpeg, obsolete) : "fallback";
+            if (result === "skipped") return;
+            if (result === "shown") {
+              if (!picture.hidden) {
+                picture.hidden = true;
+                picture.removeAttribute("src");
+                if (url.current) URL.revokeObjectURL(url.current);
+                url.current = undefined;
+              }
+              if (screen.hidden) screen.hidden = false;
+            } else {
+              renderer.pause();
+              const nextUrl = data.jpeg ? URL.createObjectURL(new Blob([data.jpeg], {type:"image/jpeg"})) : undefined;
+              const candidate = new window.Image();
+              try {
+                candidate.src = nextUrl ?? "data:image/jpeg;base64," + data.jpegBase64;
+                await candidate.decode();
+                if (obsolete()) return;
+                picture.src = candidate.src;
+                if (picture.hidden) picture.hidden = false;
+                if (!screen.hidden) {
+                  screen.hidden = true;
+                  screen.width = 0;
+                }
+                if (url.current) URL.revokeObjectURL(url.current);
+                url.current = nextUrl;
+              } finally {
+                if (nextUrl && url.current !== nextUrl) URL.revokeObjectURL(nextUrl);
+              }
             }
           }
           frameId = data.frameId;
@@ -178,7 +200,10 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
       generation++;
       pace.visible(!still && ready());
       if (ready()) void next();
-      else setFailed(true);
+      else {
+        renderer.pause();
+        setFailed(true);
+      }
     };
     const observer = !still && observerSupported ? new IntersectionObserver(entries => {
       const entry = entries[entries.length - 1];
@@ -193,6 +218,7 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
       controller.abort();
       clearTimeout(timer);
       cancelPaint();
+      renderer.pause();
       stats?.close();
       pace.visible(false);
       observer?.disconnect();
@@ -204,7 +230,8 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
   return <article ref={tile} className={priority ? "robot-camera-tile "+styles.selected : "robot-camera-tile"} aria-label={`${label(name)} camera`}>
     {/* Native image updates avoid routing each JPEG through Next's image component. */}
     {/* eslint-disable-next-line @next/next/no-img-element */}
-    <img ref={image} hidden={!hasFrame} decoding="async" alt={label(name)+" robot camera"} />
+    <img ref={image} hidden decoding="async" alt={label(name)+" robot camera"} />
+    <canvas ref={canvas} hidden className={styles.surface} role="img" aria-label={label(name)+" robot camera"} />
     {!hasFrame && <div className="robot-camera-placeholder"><Camera size={26} /><span>{active ? "Waiting for a frame" : "Camera paused"}</span></div>}
     <span className="robot-camera-name"><Camera size={12} />{label(name)}</span>
     {select && (active || priority) && <button type="button" className={styles.toggle}
@@ -217,102 +244,11 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
     </span>
   </article>;
 });
-function LeRobotControls({ w }: { w: Workspace }) {
-  const [mode, setMode] = useState("teleop");
-  const [scanning,setScanning]=useState(false);
-  const [leftPort, setLeftPort] = useState(""); const [rightPort, setRightPort] = useState("");
-  const [repo, setRepo] = useState(""); const [root, setRoot] = useState(""); const [episode, setEpisode] = useState("0");
-  const [model, setModel] = useState(""); const [task, setTask] = useState(""); const [duration, setDuration] = useState("30");
-  const [fps, setFps] = useState("30");
-  const [datasets, setDatasets] = useState<{ repo_id: string; path: string; name: string; total_episodes: number }[]>([]);
-  const [models, setModels] = useState<{ id: string; name: string; model_path?: string; path?: string; revision?: string }[]>([]);
-  const { runtime } = w;
-  const installed = runtime.snapshot?.lerobotInstalled === true;
-  const active = runtime.snapshot?.activeOperation;
-  const disabled = !installed || !runtime.fresh || !runtime.connection?.commandsEnabled || !!runtime.pending || !!active;
-  const loadResources = async () => {
-    if (!w.selected) return;
-    try {
-      const [data, policies] = await Promise.all([robotTool<typeof datasets>(w.selected,"list_lerobot_datasets"),robotTool<typeof models>(w.selected,"list_lerobot_models")]);
-      setDatasets(data); setModels(policies);
-    } catch (e) { runtime.setError(String(e)); }
-  };
-  useEffect(() => {
-    const release = () => { if (active === "teleop" && w.selected) void robotTool(w.selected,"set_lerobot_teleop_keys",{keys:[]}).catch(() => {}); };
-    window.addEventListener("blur", release); document.addEventListener("visibilitychange", release);
-    return () => { release(); window.removeEventListener("blur",release); document.removeEventListener("visibilitychange",release); };
-  }, [active, w.selected]);
-  useEffect(() => {
-    if (mode !== "policy" || !installed || !w.selected) return;
-    let live = true;
-    void robotTool<typeof models>(w.selected, "list_lerobot_models").then(items => { if (live) setModels(items); }).catch(() => {});
-    return () => { live = false; };
-  }, [mode, installed, w.selected]);
-  const start = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (disabled || scanning) return;
-    if (mode === "teleop" && (!leftPort.trim() || !rightPort.trim() || leftPort.trim()===rightPort.trim())) {
-      runtime.setError("Choose a different port for each leader."); return;
-    }
-    if (mode === "teleop") void runtime.run("start_lerobot_teleop", { left_arm_port:leftPort.trim(), right_arm_port:rightPort.trim(), fps:Number(fps) });
-    if (mode === "replay") void runtime.run("start_lerobot_replay", { repo_id:repo, ...(root ? {root} : {}), episode:Number(episode), fps:Number(fps) });
-    if (mode === "policy") void runtime.run("start_lerobot_policy", { model_path:model, task, duration_s:Number(duration), fps:Number(fps) });
-  };
-  return <section className="robot-package-controls" aria-label="LeRobot controls">
-    <div className="robot-operation-tabs" role="group" aria-label="LeRobot operation">{[["teleop","Teleop"],["replay","Replay"],["policy","AI policy"]].map(([id,name]) => <button key={id} aria-pressed={mode===id} onClick={()=>setMode(id!)}>{name}</button>)}</div>
-    {installed&&!runtime.fresh&&<p className="robot-note">Fresh robot observations are required to start an operation.</p>}
-    {mode==="teleop" && w.selected && <LeaderSetup id={w.selected} blocked={!!active||!!runtime.pending||runtime.connection?.hostControl?.actions_enabled===true && !runtime.connection.commandsEnabled}
-      left={leftPort} right={rightPort} setLeft={setLeftPort} setRight={setRightPort} scanning={scanning} setScanning={setScanning}/>}
-    <form onSubmit={start}>
-      <fieldset disabled={scanning || !!active || !!runtime.pending}>
-        {mode==="teleop" && <><label>Left leader port<input aria-label="Left leader port" value={leftPort} onChange={e=>setLeftPort(e.target.value)} placeholder="/dev/ttyACM0 or COM3" required /></label><label>Right leader port<input aria-label="Right leader port" value={rightPort} onChange={e=>setRightPort(e.target.value)} placeholder="/dev/ttyACM1 or COM4" required /></label></>}
-        {mode==="replay" && <><label>Dataset<select aria-label="Replay dataset" value={repo} onChange={e=>{setRepo(e.target.value);setRoot(datasets.find(d=>d.repo_id===e.target.value)?.path||"");}}><option value="">Choose a local dataset</option>{datasets.map(d=><option key={d.path} value={d.repo_id}>{d.name} · {d.total_episodes} episodes</option>)}</select></label><label>Dataset repository<input aria-label="Dataset repository" value={repo} onChange={e=>setRepo(e.target.value)} placeholder="vulcan-studio/my-robot" required /></label><label>Dataset root<input aria-label="Dataset root" value={root} onChange={e=>setRoot(e.target.value)} placeholder="Optional local dataset path" /></label><label>Episode<input aria-label="Replay episode" type="number" min="0" step="1" value={episode} onChange={e=>setEpisode(e.target.value)} required /></label></>}
-        {mode==="policy" && <><label>Policy path or repository<input aria-label="Policy path" list="lerobot-models" value={model} onChange={e=>setModel(e.target.value)} placeholder="Local checkpoint or owner/model" required /><datalist id="lerobot-models">{models.map(m=><option key={m.id} value={m.model_path||m.path||m.name}>{m.name}{m.revision ? ` · ${m.revision.slice(0,8)}` : ""}</option>)}</datalist></label><label>Task<textarea aria-label="Policy task" maxLength={1000} value={task} onChange={e=>setTask(e.target.value)} placeholder="Describe the task" required /></label><label>Duration (seconds)<input aria-label="Policy duration" type="number" min="1" max="600" value={duration} onChange={e=>setDuration(e.target.value)} required /></label></>}
-        <label>Frames per second<input aria-label="Operation FPS" type="number" min="1" max="120" value={fps} onChange={e=>setFps(e.target.value)} required /></label>
-        <button className="robot-primary" disabled={disabled || scanning || (mode==="teleop" && (!leftPort.trim()||!rightPort.trim()||leftPort.trim()===rightPort.trim()))} type="submit"><Play size={15}/>Start {mode==="policy"?"AI policy":mode}</button>
-      </fieldset>
-    </form>
-    {installed && mode!=="teleop" && <button className="robot-subtle" onClick={()=>void loadResources()}>Refresh datasets & policies</button>}
-    {active && <p className="robot-note" role="status">Running: {label(active)}.</p>}
-    {active==="teleop" && <div className="robot-teleop-keyboard" aria-label="Teleop base keyboard">{["w","a","s","d","q","e","r","f"].map(key=><button key={key} disabled={!runtime.fresh} aria-label={`Teleop key ${key}`} onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);void runtime.run("set_lerobot_teleop_keys",{keys:[key]});}} onPointerUp={()=>void runtime.run("set_lerobot_teleop_keys",{keys:[]})} onPointerCancel={()=>void runtime.run("set_lerobot_teleop_keys",{keys:[]})}>{key.toUpperCase()}</button>)}</div>}
-  </section>;
-}
-function RobotPackages({ w, onPackages, compact }: { w: Workspace; compact?: boolean; onPackages: () => void }) {
-  const [expanded, setExpanded] = useState(false);
-  const card = useRef<HTMLDetailsElement>(null);
-  useEffect(()=>{
-    const open=(event: Event)=>{
-      const detail=(event as CustomEvent).detail;
-      if (detail?.robot!==w.selected || detail.panel!=="leaders" || !card.current) return;
-      card.current.open=true;
-      card.current.scrollIntoView({block:"nearest"});
-    };
-    window.addEventListener("studio-setup",open);
-    return ()=>window.removeEventListener("studio-setup",open);
-  },[w.selected]);
-  const installed = w.runtime.snapshot?.lerobotInstalled === true;
-  const manage = () => { w.setRightOpen(false); onPackages(); };
-  if (compact) return <details className="drive-teleop" ref={card} onToggle={event=>setExpanded(event.currentTarget.open)}>
-    <summary role="button"><Radio size={15}/>Teleoperator<ChevronDown size={14}/></summary>
-    <div className="robot-package-content">
-      <button type="button" className="robot-subtle" onClick={()=>w.setRobotView("teleoperator")}><Camera size={15}/>Camera teleoperator</button>
-      {installed ? expanded && <LeRobotControls w={w}/> : <InstallLeRobot/>}
-    </div>
-  </details>;
-  return <section className="robot-packages" aria-label="Robot packages">
-    <header className="robot-packages-heading"><h3>Teleoperator</h3><button className="robot-subtle" aria-label="Manage robot packages" onClick={manage}>Manage<ArrowRight size={13}/></button></header>
-    <details ref={card} className="robot-package-card" onToggle={event => setExpanded(event.currentTarget.open)}>
-      <summary aria-label="LeRobot package"><span className="robot-package-icon"><Box size={19}/></span><span className="robot-package-label"><strong>Connect teleoperator</strong><small>LeRobot · USB leaders, replay &amp; policies</small></span><span className={`robot-package-badge ${installed ? "is-installed" : ""}`}>{installed ? "Installed" : "Optional"}</span><ChevronDown size={15} className="robot-package-chevron"/></summary>
-      <div className="robot-package-content">{installed ? expanded && <LeRobotControls w={w}/> : <><p>LeRobot adds leader-arm teleoperation, dataset replay and AI policies. Drive and Status are built in.</p><button className="robot-subtle" onClick={manage}>Open packages<ArrowRight size={14}/></button></>}</div>
-    </details>
-    {[{id:"slam",name:"Sourccey SLAM",description:"Mapping, localization & spatial memory",status:"Local service"}].map(pkg=><button key={pkg.id} className="robot-package-shortcut" onClick={manage} aria-label={`Open ${pkg.name} package`}><span className="robot-package-icon"><Box size={19}/></span><span><strong>{pkg.name}</strong><small>{pkg.description}</small></span><small>{pkg.status}</small><ArrowRight size={14}/></button>)}
-  </section>;
-}
-export function RobotDetails({w,onPackages,onLLMs,onMCP}:{w:Workspace;onPackages:()=>void;onLLMs:()=>void;onMCP:()=>void}) {
+export function RobotDetails({w,onLLMs,onMCP}:{w:Workspace;onLLMs:()=>void;onMCP:()=>void}) {
   if (!w.selected || !w.connected.includes(w.selected)) return w.rightOpen ? <RobotRequired onClose={()=>w.setRightOpen(false)} onDiscover={()=>{w.setFromRobots(true);w.setRightOpen(false);w.setDiscover(true);}} onLLMs={()=>{w.setRightOpen(false);onLLMs();}} onMCP={()=>{w.setRightOpen(false);onMCP();}}/> : null;
-  return <ConnectedRobotDetails w={w} onPackages={onPackages}/>;
+  return <ConnectedRobotDetails w={w}/>;
 }
-function ConnectedRobotDetails({ w, onPackages }: { w: Workspace; onPackages: () => void }) {
+function ConnectedRobotDetails({ w }: { w: Workspace }) {
   const panel = useRef<HTMLElement>(null);
   const {robotView:section,setRobotView:setSection,camera:feed,setCamera:setFeed}=w; const [photo,setPhoto]=useState(0);
 
@@ -349,7 +285,10 @@ function ConnectedRobotDetails({ w, onPackages }: { w: Workspace; onPackages: ()
   const fresh = runtime.fresh && runtime.snapshot?.robotId === w.selected;
   const refresh=runtime.refresh;
   const readFeedback=useCallback((signal:AbortSignal)=>refresh(w.selected,signal,true),[refresh,w.selected]);
-  const ready = fresh && connection?.commandsEnabled === true && !runtime.snapshot?.activeOperation;
+  const linkReady = fresh && connection?.commandsEnabled === true;
+  const ready = linkReady && !runtime.snapshot?.activeOperation;
+  const cameraReady = linkReady && !runtime.pending &&
+    (!runtime.snapshot?.activeOperation || runtime.snapshot.activeOperation === "camera_teleop");
   const available = ready && !runtime.pending;
   const profiled=!!access.profile;
   useEffect(()=>{if(profiled)setArmed(false)},[profiled,connection?.linkEpoch,w.selected]);
@@ -443,14 +382,13 @@ function ConnectedRobotDetails({ w, onPackages }: { w: Workspace; onPackages: ()
         {(section==="qa"||section==="calibration")&&<Diagnostics key={section} calibration={section==="calibration"} fresh={runtime.fresh} caps={capabilities} cameras={cameras.map(c=>({name:c.name,ok:c.imageAvailable}))} lidar={(lidar as {healthy?:boolean}|undefined)?.healthy}/>}
         {(section==="drive" || section==="teleoperator")&&<section id="robot-drive-panel" aria-label="Full controls">
           <div className="drive-console">
-          {section==="teleoperator" ? <Teleoperator key={w.selected} id={w.selected!} available={available}
-            connection={connection} installed={!!runtime.snapshot?.lerobotInstalled}
+          {section==="teleoperator" ? <Teleoperator key={w.selected} id={w.selected!} available={cameraReady}
+            connection={connection}
             gesturesMode={gesturesMode} chooseGestures={mode=>{release();chooseGestures(mode)}}/> : <>
           <div className="drive-head">
           <div className="robot-driving-heading"><strong>Live view</strong><FollowButton w={w}/>
             {!w.studio.follow && <button className="robot-subtle" aria-pressed={preview} onClick={()=>setPreview(v=>!v)}>{preview?<Pause size={14}/>:<Play size={14}/>} {preview?"Pause":"Start view"}</button>}
           </div>
-          <RobotPackages compact key={w.selected} w={w} onPackages={onPackages}/>
           </div>
           {w.studio.follow && rightOpen && <FollowPanel key={w.studio.follow.id+connection?.linkEpoch} w={w}/>}
           {preview && !w.studio.follow && <CameraDiagnostics robotId={w.selected!}/>}
@@ -497,7 +435,6 @@ function ConnectedRobotDetails({ w, onPackages }: { w: Workspace; onPackages: ()
               reason+(interruption.gapMs?" ("+interruption.gapMs+" ms)":"")+" · "+new Date(interruption.at*1000).toLocaleTimeString():"None reported"}</dd></div>
             <div><dt>Active operation</dt><dd>{runtime.snapshot?.activeOperation||"None"}</dd></div></dl></details>
         </section>}
-        {section==="calibration" && <RobotPackages key={w.selected} w={w} onPackages={onPackages}/>}
         {section==="images" && w.selected && <HarnessPanel key={`harness-${w.selected}`} robotId={w.selected} cameras={cameras} />}
 
         <div className="studio-power connection-tools">

@@ -3,6 +3,7 @@
 mod wire;
 use super::robot_io::Payload;
 use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::{Serialize, Serializer};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -105,8 +106,7 @@ impl Hub {
                 feed.healthy = healthy;
                 if !healthy {
                     feed.demand = None;
-                    feed.latest = None;
-                    feed.original = None;
+                    feed.clear_images();
                 }
                 feed.signal.send_replace(());
             }
@@ -156,17 +156,38 @@ struct State {
 struct Feed {
     healthy: bool,
     demand: Option<(u8, Instant)>,
-    latest: Option<Arc<Frame>>,
-    original: Option<Arc<Frame>>,
+    latest: Option<Frame>,
+    original: Option<Frame>,
+    spare: Option<Arc<Vec<u8>>>,
     signal: watch::Sender<()>,
 }
 
+// Metadata is cheap to copy. A shared JPEG remains immutable until the
+// last reader, including a concurrent full-size photo, lets go of it.
+#[derive(Clone)]
 struct Frame {
     sample: u64,
     captured: Instant,
     error_ms: f64,
     jpeg: Arc<Vec<u8>>,
-    id: String,
+    id: uuid::Uuid,
+}
+
+// One spare per camera, at most 1.25 MiB per robot. Outlier frames still
+// follow the 1 MiB wire limit but do not enlarge the retained pool.
+const MAX_SPARE: usize = 256 * 1024;
+impl Feed {
+    fn clear_images(&mut self) {
+        self.latest = None;
+        self.original = None;
+        self.spare = None;
+    }
+
+    fn recycle(&mut self, mut jpeg: Arc<Vec<u8>>) {
+        if jpeg.capacity() <= MAX_SPARE && Arc::get_mut(&mut jpeg).is_some() {
+            self.spare = Some(jpeg);
+        }
+    }
 }
 
 impl State {
@@ -178,8 +199,7 @@ impl State {
             task.abort();
         }
         for f in &mut self.feeds {
-            f.latest = None;
-            f.original = None;
+            f.clear_images();
             f.signal.send_replace(());
         }
     }
@@ -204,6 +224,7 @@ impl Link {
                     demand: None,
                     latest: None,
                     original: None,
+                    spare: None,
                     signal: watch::channel(()).0,
                 }),
             }),
@@ -248,13 +269,24 @@ impl Link {
         Some(if rates.is_empty() {
             // No one is viewing. Release image buffers as the Kiosk pauses.
             for feed in &mut state.feeds {
-                feed.latest = None;
-                feed.original = None;
+                feed.clear_images();
             }
             "-".into()
         } else {
             rates.join(",")
         })
+    }
+
+    // Take the spare under the state lock. Socket reads and any growth
+    // happen outside it, so a partial packet never blocks another viewer.
+    fn receive_buffer(&self, index: usize, bytes: usize) -> Arc<Vec<u8>> {
+        let spare = self.state.lock().unwrap().feeds[index].spare.take();
+        if let Some(buf) = spare {
+            if (bytes..=bytes.max(16 * 1024) * 4).contains(&buf.capacity()) {
+                return buf;
+            }
+        }
+        Arc::new(Vec::with_capacity(bytes.next_multiple_of(4096)))
     }
 
     fn publish(
@@ -264,7 +296,7 @@ impl Link {
         captured: Instant,
         error_ms: f64,
         preview: bool,
-        jpeg: Vec<u8>,
+        jpeg: impl Into<Arc<Vec<u8>>>,
     ) {
         let mut state = self.state.lock().unwrap();
         if !state.live() {
@@ -274,27 +306,40 @@ impl Link {
         if !f.healthy {
             return;
         }
+        let jpeg = jpeg.into();
         let previous = if preview { &f.latest } else { &f.original };
         if previous.as_ref().is_some_and(|v| v.sample >= sample) {
+            f.recycle(jpeg);
             return;
         }
-        let (id, jpeg) = if let Some(same) = previous.as_ref().filter(|v| *v.jpeg == jpeg) {
-            (same.id.clone(), same.jpeg.clone())
+        let (id, jpeg) = if let Some(same) = previous.as_ref().filter(|v| v.jpeg == jpeg) {
+            let same = (same.id, same.jpeg.clone());
+            f.recycle(jpeg);
+            same
         } else {
-            (uuid::Uuid::new_v4().simple().to_string(), Arc::new(jpeg))
+            (uuid::Uuid::new_v4(), jpeg)
         };
-        let frame = Arc::new(Frame {
+        let frame = Frame {
             sample,
             captured,
             error_ms,
             jpeg,
             id,
-        });
-        if !preview {
-            f.original = Some(frame.clone());
-        }
+        };
+        let former = if !preview {
+            f.original.replace(frame.clone())
+        } else {
+            None
+        };
         if f.latest.as_ref().is_none_or(|v| v.sample < sample) {
-            f.latest = Some(frame);
+            if let Some(old) = f.latest.replace(frame) {
+                f.recycle(old.jpeg);
+            }
+        }
+        // The original may also have been the latest. Wait for both
+        // references to retire before checking for exclusive ownership.
+        if let Some(old) = former {
+            f.recycle(old.jpeg);
         }
         f.signal.send_replace(());
     }
@@ -404,23 +449,46 @@ impl Link {
     }
 }
 
+// Write the preview header directly into the owned Tauri response. Keep
+// sample IDs as decimal strings so JavaScript never rounds a u64.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewHeader<'a> {
+    camera: &'a str,
+    observed_at: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frame_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unchanged: Option<bool>,
+    event_driven: bool,
+    #[serde(serialize_with = "sample_text")]
+    sample_id: u64,
+    clock_error_ms: f64,
+    wait_ms: f64,
+}
+
+fn sample_text<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(value)
+}
+
 impl Frame {
     fn reply(&self, index: usize, args: &Value, wait: Duration) -> Payload {
-        let binary = args["binary"] == true;
-        let mut data = json!({"camera":NAMES[index],
-            "observedAt":wall()-self.captured.elapsed().as_secs_f64()});
-        let unchanged = args["ifFrameId"] == self.id;
-        if args["ifFrameId"].is_string() {
-            data["frameId"] = json!(self.id);
-        }
-        if unchanged {
-            data["unchanged"] = json!(true);
-        }
-        if binary {
-            data["eventDriven"] = json!(true);
-            data["sampleId"] = json!(self.sample.to_string());
-            data["clockErrorMs"] = json!(self.error_ms);
-            data["waitMs"] = json!(wait.as_secs_f64() * 1000.);
+        let observed_at = wall() - self.captured.elapsed().as_secs_f64();
+        let mut text = [0; 32];
+        let id: &str = self.id.simple().encode_lower(&mut text);
+        let known = args["ifFrameId"].as_str();
+        let unchanged = known == Some(id);
+        if args["binary"] == true {
+            let data = PreviewHeader {
+                camera: NAMES[index],
+                observed_at,
+                frame_id: known.map(|_| id),
+                unchanged: unchanged.then_some(true),
+                event_driven: true,
+                sample_id: self.sample,
+                clock_error_ms: self.error_ms,
+                wait_ms: wait.as_secs_f64() * 1000.,
+            };
             let mut body = Vec::with_capacity(384 + if unchanged { 0 } else { self.jpeg.len() });
             serde_json::to_writer(&mut body, &data).expect("camera metadata");
             body.push(b'\n');
@@ -429,7 +497,13 @@ impl Frame {
             }
             Payload::Preview(body)
         } else {
-            if !unchanged {
+            let mut data = json!({"camera":NAMES[index], "observedAt":observed_at});
+            if known.is_some() {
+                data["frameId"] = json!(id);
+            }
+            if unchanged {
+                data["unchanged"] = json!(true);
+            } else {
                 data["jpegBase64"] = Value::String(STANDARD.encode(self.jpeg.as_slice()));
             }
             Payload::Json(data)

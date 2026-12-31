@@ -3,6 +3,7 @@ use super::{Link, NAMES};
 use serde::Deserialize;
 use std::{
     io::{self, ErrorKind},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::{
@@ -13,35 +14,43 @@ use tokio::{
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Header {
-    binding: String,
+struct Header<'a> {
+    binding: &'a str,
     nonce: u64,
     received_ms: u64,
     sent_ms: u64,
-    frames: Vec<Meta>,
+    #[serde(borrow)]
+    frames: Vec<Meta<'a>>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Meta {
-    name: String,
+struct Meta<'a> {
+    name: &'a str,
     bytes: usize,
     captured_ms: u64,
     preview: bool,
 }
 
+struct Image {
+    jpeg: Arc<Vec<u8>>,
+    captured_ms: u64,
+    preview: bool,
+}
+
 struct Batch {
-    header: Header,
-    // Validated camera indexes, in the same order as the header.
-    images: Vec<(usize, Vec<u8>)>,
+    nonce: u64,
+    received_ms: u64,
+    sent_ms: u64,
     received: Instant,
+    images: [Option<Image>; NAMES.len()],
 }
 
 fn invalid() -> io::Error {
     io::Error::new(ErrorKind::InvalidData, "Invalid native camera packet")
 }
 
-async fn batch(input: &mut (impl AsyncRead + Unpin), binding: &str) -> io::Result<Batch> {
+async fn batch(input: &mut (impl AsyncRead + Unpin), link: &Link) -> io::Result<Batch> {
     let length = input.read_u32().await? as usize;
     if !(1..=4096).contains(&length) {
         return Err(invalid());
@@ -49,36 +58,50 @@ async fn batch(input: &mut (impl AsyncRead + Unpin), binding: &str) -> io::Resul
     let mut bytes = [0; 4096];
     input.read_exact(&mut bytes[..length]).await?;
     let received = Instant::now();
-    let header: Header = serde_json::from_slice(&bytes[..length]).map_err(|_| invalid())?;
-    if header.binding != binding
+    let header: Header<'_> = serde_json::from_slice(&bytes[..length]).map_err(|_| invalid())?;
+    if header.binding != link.binding
         || header.nonce == 0
         || header.frames.len() > NAMES.len()
         || header.sent_ms < header.received_ms
     {
         return Err(invalid());
     }
-    let mut used = [false; 5];
-    let mut images = Vec::with_capacity(header.frames.len());
+    let mut images = [const { None }; NAMES.len()];
     for meta in &header.frames {
         let index = NAMES
             .iter()
             .position(|&name| meta.name == name)
             .ok_or_else(invalid)?;
-        if std::mem::replace(&mut used[index], true)
+        if images[index].is_some()
             || !(4..=1_048_576).contains(&meta.bytes)
             || meta.captured_ms > header.sent_ms
         {
             return Err(invalid());
         }
-        let mut jpeg = vec![0; meta.bytes];
-        input.read_exact(&mut jpeg).await?;
+        let mut jpeg = link.receive_buffer(index, meta.bytes);
+        // Only a retired, exclusively owned allocation is eligible. Limit
+        // read_buf to this JPEG even if a larger buffer was recycled.
+        let bytes = Arc::get_mut(&mut jpeg).expect("exclusive receive buffer");
+        bytes.clear();
+        let mut body = (&mut *input).take(meta.bytes as u64);
+        while bytes.len() < meta.bytes {
+            if body.read_buf(bytes).await? == 0 {
+                return Err(ErrorKind::UnexpectedEof.into());
+            }
+        }
         if !jpeg.starts_with(&[255, 216]) || !jpeg.ends_with(&[255, 217]) {
             return Err(invalid());
         }
-        images.push((index, jpeg));
+        images[index] = Some(Image {
+            jpeg,
+            captured_ms: meta.captured_ms,
+            preview: meta.preview,
+        });
     }
     Ok(Batch {
-        header,
+        nonce: header.nonce,
+        received_ms: header.received_ms,
+        sent_ms: header.sent_ms,
         images,
         received,
     })
@@ -142,7 +165,7 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
     let mut last_host_time = 0;
     loop {
         // Preserve a partially received header or body across renewals.
-        let incoming = batch(&mut input, &link.binding);
+        let incoming = batch(&mut input, link);
         tokio::pin!(incoming);
         let packet = loop {
             tokio::select! {
@@ -163,13 +186,13 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
                 next = &mut incoming => break next?,
             }
         };
-        let h = packet.header;
+        let h = packet;
         if h.nonce < last_ack || h.nonce > nonce || h.sent_ms < last_host_time {
             return Err(invalid());
         }
         last_host_time = h.sent_ms;
         if h.nonce > last_ack {
-            let sample = Anchor::measure(sent, packet.received, h.received_ms, h.sent_ms)?;
+            let sample = Anchor::measure(sent, h.received, h.received_ms, h.sent_ms)?;
             if anchor.is_none_or(|a| {
                 a.error_ms > sample.error_ms || a.local.elapsed() >= Duration::from_secs(3)
             }) {
@@ -179,15 +202,16 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
         }
         let reference = anchor.ok_or_else(invalid)?;
         let now = Instant::now();
-        for ((index, jpeg), meta) in packet.images.into_iter().zip(h.frames) {
-            if let Some(at) = reference.capture(meta.captured_ms, now) {
+        for (index, image) in h.images.into_iter().enumerate() {
+            let Some(image) = image else { continue };
+            if let Some(at) = reference.capture(image.captured_ms, now) {
                 link.publish(
                     index,
-                    meta.captured_ms,
+                    image.captured_ms,
                     at,
                     reference.error_ms,
-                    meta.preview,
-                    jpeg,
+                    image.preview,
+                    image.jpeg,
                 );
             }
         }
@@ -220,6 +244,15 @@ mod tests {
 
     #[tokio::test]
     async fn bound_framing_fails_closed() {
+        let make = |binding: &str| {
+            Link::new(
+                "127.0.0.1:1".parse().unwrap(),
+                binding.into(),
+                "a".repeat(32),
+            )
+        };
+        let test = make("test");
+        let wrong = make("wrong");
         for (name, size, body) in [
             ("front_left", 4, &[255, 216, 255, 217][..]),
             ("unknown", 4, &[255, 216, 255, 217]),
@@ -234,12 +267,131 @@ mod tests {
             let mut bytes = (header.len() as u32).to_be_bytes().to_vec();
             bytes.extend(header.as_bytes());
             bytes.extend(body);
-            assert!(batch(&mut bytes.as_slice(), "wrong").await.is_err());
-            let ok = batch(&mut bytes.as_slice(), "test").await.is_ok();
+            assert!(batch(&mut bytes.as_slice(), &wrong).await.is_err());
+            let ok = batch(&mut bytes.as_slice(), &test).await.is_ok();
             assert_eq!(ok, name == "front_left" && size == 4 && body[0] == 255);
         }
-        assert!(batch(&mut 4097_u32.to_be_bytes().as_slice(), "test")
+        assert!(batch(&mut 4097_u32.to_be_bytes().as_slice(), &test)
             .await
             .is_err());
+    }
+
+    fn packet(length: usize, marker: u8) -> Vec<u8> {
+        let frames =
+            NAMES.map(|name| json!({"name":name,"bytes":length,"capturedMs":42,"preview":false}));
+        let header =
+            json!({"binding":"test","nonce":1,"receivedMs":42,"sentMs":43,"frames":frames})
+                .to_string();
+        let mut bytes = (header.len() as u32).to_be_bytes().to_vec();
+        bytes.extend(header.as_bytes());
+        for i in 0..NAMES.len() {
+            bytes.extend([255, 216]);
+            bytes.resize(bytes.len() + length - 4, marker + i as u8);
+            bytes.extend([255, 217]);
+        }
+        bytes
+    }
+
+    #[tokio::test]
+    async fn smaller_jpegs_reuse_exactly_the_declared_range() {
+        let link = Link::new(
+            "127.0.0.1:1".parse().unwrap(),
+            "test".into(),
+            "a".repeat(32),
+        );
+        let mut bytes = packet(15, 10);
+        bytes.extend(packet(20, 20));
+        let mut stream = bytes.as_slice();
+        let old: Vec<_> = {
+            let mut state = link.state.lock().unwrap();
+            state
+                .feeds
+                .iter_mut()
+                .map(|feed| {
+                    let image = Arc::new(vec![1; 4096]);
+                    let ptr = image.as_ptr();
+                    feed.recycle(image);
+                    ptr
+                })
+                .collect()
+        };
+        for (length, marker) in [(15, 10), (20, 20)] {
+            let result = batch(&mut stream, &link).await.unwrap();
+            for (index, image) in result.images.into_iter().enumerate() {
+                let jpeg = image.unwrap().jpeg;
+                assert_eq!(jpeg.len(), length);
+                if length == 15 {
+                    assert_eq!(jpeg.as_ptr(), old[index]);
+                }
+                assert!(jpeg[2..length - 2]
+                    .iter()
+                    .all(|&v| v == marker + index as u8));
+            }
+        }
+        assert!(stream.is_empty());
+    }
+
+    // Run each size in a separate process for comparable heap warmup.
+    #[tokio::test]
+    #[ignore = "synthetic receive, cache and binary reply benchmark"]
+    async fn benchmark_jpeg_reuse_small() {
+        measure_reuse(24 * 1024).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "synthetic receive, cache and binary reply benchmark"]
+    async fn benchmark_jpeg_reuse_large() {
+        measure_reuse(256 * 1024).await;
+    }
+
+    async fn measure_reuse(size: usize) {
+        use super::super::Payload;
+        let link = Link::new(
+            "127.0.0.1:1".parse().unwrap(),
+            "test".into(),
+            "a".repeat(32),
+        );
+        {
+            let mut state = link.state.lock().unwrap();
+            state.until = Instant::now() + Duration::from_secs(120);
+            for feed in &mut state.feeds {
+                feed.healthy = true;
+            }
+        }
+        let packets = [packet(size, 1), packet(size, 2)];
+        let args = json!({"binary":true, "ifFrameId":"initial"});
+        let mut iterations = 0;
+        let mut reuses = 0;
+        let start = Instant::now();
+        for tick in 0..500 {
+            let spares = link
+                .state
+                .lock()
+                .unwrap()
+                .feeds
+                .each_ref()
+                .map(|feed| feed.spare.as_ref().map(|jpeg| jpeg.as_ptr() as usize));
+            let batch = batch(&mut packets[tick % 2].as_slice(), &link)
+                .await
+                .unwrap();
+            for (i, image) in batch.images.into_iter().enumerate() {
+                let image = image.unwrap();
+                if Some(image.jpeg.as_ptr() as usize) == spares[i] {
+                    reuses += 1;
+                }
+                link.publish(i, tick as u64, Instant::now(), 1., false, image.jpeg);
+                let frame = link.state.lock().unwrap().feeds[i].latest.clone().unwrap();
+                let Payload::Preview(body) = frame.reply(i, &args, Duration::ZERO) else {
+                    panic!()
+                };
+                std::hint::black_box(body);
+                iterations += 1;
+            }
+        }
+        assert_eq!(reuses, iterations - 2 * NAMES.len());
+        eprintln!(
+            "{size} B: {reuses}/{iterations} receive buffers reused, {:.2} us/frame",
+            start.elapsed().as_secs_f64() * 1e6 / iterations as f64
+        );
     }
 }

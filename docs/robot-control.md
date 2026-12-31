@@ -3,7 +3,7 @@
 The robot and desktop share one robot host protocol. Keep `sourccey-host` running
 on the robot; do not launch a competing hardware process from the desktop.
 Discovery advertises the LAN command and observation ports (normally 5555/5556).
-The lightweight desktop worker connects without LeRobot. Opening a connection
+The lightweight desktop worker uses the Universal Robot Connector. Opening a connection
 only subscribes to observations; it sends no motion commands.
 
 Start accepting actions on the robot. Desktop keeps ZeroMQ sockets open on
@@ -37,10 +37,9 @@ without disabling action acceptance. **Stop** explicitly sends `stop_motion` and
 disarms robot actions. Re-enable them on the robot before moving again.
 
 Status retains all reported joint/base state, sensor JSON and desktop action/event
-history without LeRobot. A command marked sent/accepted confirms dispatch only;
-inspect observations to determine the physical result. LeRobot remains an optional
-package for teleop, replay and policy execution. Stop these operations before
-manual driving or installing a desktop update.
+history. A successful dispatch does not confirm physical movement. Check fresh
+observations to verify the result. Stop camera teleoperation before manual
+driving or installing a desktop update.
 
 The Vulcan web app uses the kiosk's three `vulcan-robot/v1` WebSocket channels:
 actions, observations and events. It requires all three channels for movement,

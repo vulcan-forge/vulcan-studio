@@ -8,7 +8,7 @@ export const BASE_AI_MODEL_KEY = 'ai-model';
 
 export const useGetAllAIModels = (pageSize: number = 30, enabled = true) =>
     useInfiniteQuery({
-        queryKey: [BASE_AI_MODEL_KEY, 'infinite', 'lerobot', pageSize],
+        queryKey: [BASE_AI_MODEL_KEY, 'infinite', 'models', pageSize],
         queryFn: async ({ pageParam }) => {
             if (!enabled) return null;
 
@@ -38,7 +38,7 @@ export const useGetAllAIModels = (pageSize: number = 30, enabled = true) =>
 
 export const useGetAIModels = (repo_id: string, pageSize: number = 30, enabled = true) =>
     useInfiniteQuery({
-        queryKey: [BASE_AI_MODEL_KEY, 'infinite', 'lerobot', repo_id, pageSize],
+        queryKey: [BASE_AI_MODEL_KEY, 'infinite', 'models', repo_id, pageSize],
         queryFn: async ({ pageParam }) => {
             if (!enabled) return null;
 
