@@ -2,6 +2,7 @@
 import { Pin } from "lucide-react";
 import { CameraDiagnostics, monitorPreview } from "./camera-diagnostics";
 import styles from "./camera-priority.module.css";
+import { stageTimes } from "../lib/preview-metrics";
 import { previewRenderer } from "../lib/camera-renderer";
 import { currentPreview, previewLoadMs, previewPacer, readPreview, type PreviewCursor } from "../lib/camera-preview";
 import {robotAccess} from "../../../packages/sdk/connector";
@@ -83,14 +84,17 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
       if (paint !== undefined) cancelAnimationFrame(paint);
       paint = undefined;
     };
-    const markPaint = (capturedAt: number, clockErrorMs?: number) => {
+    const markPaint = (capturedAt: number, clockErrorMs: number | undefined,
+      native: [number,number,number] | undefined, arrivedWall: number, arrived: number) => {
       // Store only scalar timestamps. A second swap before paint supersedes
       // the previous image. No callback runs while diagnostics are closed.
       cancelPaint();
       if (clockErrorMs === undefined || !stats?.measuring()) return;
+      const drawn = performance.now();
       paint = requestAnimationFrame(() => {
         paint = undefined;
-        if (ready() && displayed()) stats.presented(capturedAt, clockErrorMs);
+        if (ready() && displayed()) stats.presented(capturedAt, clockErrorMs, Date.now(),
+          native && stageTimes(native,capturedAt,arrivedWall,arrived,drawn,performance.now()));
       });
     };
     const backoff = () => {
@@ -112,6 +116,8 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
         const rate = pace.targetFps();
         const data = await readPreview(id, name, known, still, signal, rate, cursor,
           !still && !!cursor && renderer.requestVideo(rate));
+        const arrived = performance.now();
+        const arrivedWall = stats?.measuring() ? Date.now() : 0;
         cursor = undefined;
         const binary = data.video?.bytes ?? data.jpeg;
         bytes = binary?.byteLength ?? data.jpegBase64?.length ?? 0;
@@ -204,9 +210,9 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
         const elapsed = previewLoadMs(performance.now() - start, data.event?.waitMs);
         if (stats?.measuring()) {
           stats.record(unchanged ? "unchanged" : "shown", elapsed, bytes, data.observedAt,
-            renderPath, pace.activity(), pace.targetFps(), data.event?.networkFps);
+            renderPath, pace.activity(), pace.targetFps(), data.event?.networkFps, !!data.event?.stagesMs);
         }
-        if (!unchanged) markPaint(data.observedAt, data.event?.clockErrorMs);
+        if (!unchanged) markPaint(data.observedAt, data.event?.clockErrorMs, data.event?.stagesMs, arrivedWall, arrived);
         lastShown = data.observedAt;
         advance(elapsed, unchanged);
         const second = Math.floor(data.observedAt);

@@ -96,6 +96,9 @@ test("native capture sequences advance even for repeated JPEG bytes", () => {
   for (const override of [{sampleId:42}, {sampleId:""}, {sampleId:"../bad"}, {waitMs:-1}, {waitMs:null}]) {
     expect(()=>parsePreview(packet(jpeg,false,{...event,...override}),"front")).toThrow();
   }
+  expect(parsePreview(packet(jpeg,false,{...event,stagesMs:[1,2,3]}),"front").event?.stagesMs).toEqual([1,2,3]);
+  for (const stagesMs of [[0,1],[-1,2,3],[1,2,500],["1",2,3],null])
+    expect(parsePreview(packet(jpeg,false,{...event,stagesMs}),"front").event?.stagesMs).toBeUndefined();
   expect(parsePreview(packet(jpeg,false,{...event,clockErrorMs:-1}),"front").event?.clockErrorMs).toBeUndefined();
   expect(parsePreview(packet(jpeg),"front").event).toBeUndefined();
   for(const sampleId of ["7","0009","18446744073709551616"]) {

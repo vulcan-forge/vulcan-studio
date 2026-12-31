@@ -78,7 +78,16 @@ function videoStream() {
   let pending: ((frame?: VideoFrame) => void) | undefined;
   let supported = false;
   let probing = false;
-  let failed = false;
+  let unsupported = false;
+  let retryAfter = 0;
+  let retryDelay = 1000;
+  // Temporary driver or decoder failures release the stream for JPEG.
+  // A later high-rate read can renegotiate without a new tile or timer.
+  function retry() {
+    retryAfter = performance.now() + retryDelay;
+    retryDelay = Math.min(16000, retryDelay * 2);
+    close();
+  }
   function close() {
     supported = false;
     previous = undefined;
@@ -89,13 +98,13 @@ function videoStream() {
   return {
     close,
     available() {
-      if (failed || typeof VideoDecoder === "undefined" || typeof EncodedVideoChunk === "undefined")
+      if (unsupported || performance.now() < retryAfter || typeof VideoDecoder === "undefined" || typeof EncodedVideoChunk === "undefined")
         return false;
       if (!supported && !probing) {
         probing = true;
         avcCheck ??= VideoDecoder.isConfigSupported(avcConfig)
           .then(r => r.supported === true).catch(() => false);
-        void avcCheck.then(ok => {supported = ok; failed = !ok; probing = false;});
+        void avcCheck.then(ok => {supported = ok; unsupported = !ok; probing = false;});
       }
       return supported;
     },
@@ -110,7 +119,7 @@ function videoStream() {
               if (codec === active && pending) pending(frame);
               else frame.close();
             },
-            error() { if (codec === active) { failed = true; close(); } },
+            error() { if (codec === active) retry(); },
           });
           codec = active;
           active.configure(avcConfig);
@@ -135,15 +144,14 @@ function videoStream() {
             (frame.displayWidth === 240 && frame.displayHeight === 180) ||
             (frame.displayWidth === 160 && frame.displayHeight === 120))) {
           frame?.close();
-          if (codec === active) failed = true;
-          close();
+          if (codec === active) retry();
           return;
         }
+        retryDelay = 1000;
         previous = sample.sampleId;
         return frame;
       } catch {
-        failed = true;
-        close();
+        retry();
       }
     },
   };

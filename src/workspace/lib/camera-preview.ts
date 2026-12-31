@@ -6,7 +6,7 @@ export type PreviewCursor = { afterSample: string; minIntervalMs: number };
 
 type Preview = {
   // Only a native binary response can opt into the next-sample wait.
-  event?: { sampleId: string; waitMs: number; clockErrorMs?: number; networkFps?: number; quiet?: boolean };
+  event?: { sampleId: string; waitMs: number; clockErrorMs?: number; networkFps?: number; quiet?: boolean; stagesMs?: [number, number, number] };
   observedAt: number;
   frameId?: string;
   unchanged?: boolean;
@@ -50,6 +50,9 @@ export function parsePreview(packet: ArrayBuffer, camera: string, known?: string
         !Number.isFinite(info.waitMs) || info.waitMs < 0)
       throw new Error("Invalid camera sample.");
     metadata.event = {sampleId: info.sampleId, waitMs: info.waitMs};
+    if (Array.isArray(info.stagesMs) && info.stagesMs.length === 3 &&
+        info.stagesMs.every((v: unknown) => typeof v === "number" && v >= 0 && v < 500))
+      metadata.event.stagesMs = info.stagesMs;
     if (typeof info.quiet === "boolean") metadata.event.quiet = info.quiet;
     if (Number.isFinite(info.clockErrorMs) && info.clockErrorMs >= 0)
       metadata.event.clockErrorMs = info.clockErrorMs;

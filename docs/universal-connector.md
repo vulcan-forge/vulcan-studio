@@ -88,11 +88,27 @@ Camera bytes now go to Rust alone. The control and observation
 channels stay on their negotiated transport. A disconnected or expired stream returns to protocol 3. A changed
 binding, epoch, or unhealthy sensor invalidates the corresponding frames.
 
-The updated native sender omits unrequested cameras and schedules at
-least three original frames per second for a requested camera, subject
-to capture and link availability. This preserves opportunities for fresh
-photos even with a quiet preview. A newly requested feed triggers a rate
-renewal without waiting for the other feeds to pause.
+The native sender omits unrequested cameras. Legacy subscriptions target
+at least three original frames per second per requested camera. When the
+host advertises both `adaptive: true` and `onDemand: true`, Studio opts
+into a single rate budget per camera with `photos=0`. For a pending still
+it sends a decimal bitmask after the quality suffix.
+
+    device:boot:revision preview front_left:12,wrist_left:3 avc=0 adaptive=1 photos=1 7
+
+Bits 0 through 4 select front left, front bottom, front right, wrist left
+and wrist right. Only subscribed cameras can be selected. The next full
+capture for a selected camera includes the JPEG body even on an exact
+repeat. Kiosk clears that bit after delivery. Studio coalesces pending
+reads per camera for up to 1.2 seconds, reuses an eligible fresh original
+and wakes a hidden camera independently. Legacy subscriptions, ordinary
+protocol 3 observations and relay readers continue to work independently.
+
+Studio includes `stagesMs` in native binary preview metadata. The three
+values are capture to Kiosk send preparation, estimated body delivery
+and local queue time in milliseconds. The viewer adds estimated IPC,
+decode and draw, and paint wait when diagnostics are open. See the
+[benchmark instructions](studio-guide.md#run-a-five-camera-benchmark).
 
 On updated Kiosks, each requested camera wakes the native publisher on
 capture. The LAN observation path renews a 500 ms presence lease. Each
@@ -161,8 +177,11 @@ request after the optional AVC selection and before the nonce.
 Studio uses the existing delay levels and recovery windows. Kiosk can
 select a smaller profile under local send pressure. The settings apply
 to supplemental previews. Original JPEGs for photos keep their resolution.
-A profile change starts a fresh H.264 keyframe chain. Starts are separated
-by at least three seconds. On an active first subscription, Studio can
+A profile change launches a replacement off the socket thread with
+a three-second cooldown. The old profile continues until the replacement
+process launches. The new chain starts with a keyframe. Failed encoders
+fall back to JPEG with retries on renewals after 1, 2, 4, 8 and then 16
+seconds. A failed raw path retries with MJPEG for that connection. On an active first subscription, Studio can
 request the advertised capabilities immediately after the first reply.
 
 The same opt-in allows a full JPEG identical to the preceding original on
@@ -202,13 +221,15 @@ a packed YUYV feed to share dequeued camera storage with the encoder worker.
 This skips the copy into a Rust frame buffer. FFmpeg still reads from a pipe.
 The default remains copied capture. Studio needs no additional settings.
 
-The selected feed keeps three original JPEG slots per second. Only
-supplemental preview slots can carry H.264. Every encoded entry has
+With on-demand stills the entire preview budget is available for H.264.
+Legacy subscriptions keep three original JPEG slots per second. Every encoded entry has
 `preview: true`, the original capture time and a `previousMs` field.
 Zero marks a self-contained Annex B IDR with SPS and PPS. Otherwise
 `previousMs` names the preceding coded capture, even if a JPEG came
 between. Units are limited to 256 KiB. Studio skips broken prediction
-chains until the next IDR. It requests JPEGs if decoding stalls or fails.
+chains until the next IDR. If decoding stalls or fails, Studio requests
+JPEGs and retries an available decoder after a delay that doubles from
+one to 16 seconds. A decoded frame resets the delay.
 The desktop IPC representation uses decimal strings for both capture IDs
 and previous references. Snapshots and external tools never receive video.
 
@@ -283,7 +304,7 @@ camera test executable in its robot directory with
 cargo test --locked --test native_camera --no-run --config profile.test.package.sourccey-host.opt-level=3 --config profile.test.package.jpeg-encoder.opt-level=3 --config profile.test.package.zune-jpeg.opt-level=3 --config profile.test.package.zune-core.opt-level=3
 ```
 
-The table shows one run per mode with five streams, 120 commands and
+Before on-demand stills, the following tests used five streams, 120 commands and
 the protocol 3 fixture running at the same time on Windows. Each run
 returned all 120 acknowledgments and 36 priority frames in three seconds.
 Both video runs delivered 26 H.264 frames and ten JPEGs on that feed.

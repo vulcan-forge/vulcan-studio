@@ -186,6 +186,20 @@ try {
             check(await coded(index,"0")==="shown","Adaptive IDR failed");
             checkPixels(output,width,height);
           }
+          // A transient device loss temporarily releases video demand.
+          const decode = VideoDecoder.prototype.decode;
+          try {
+            VideoDecoder.prototype.decode = () => { throw Error("Device lost"); };
+            check(await coded(0,"0")==="retry","Failed decoder did not release video");
+          } finally {
+            VideoDecoder.prototype.decode = decode;
+          }
+          check(!target.requestVideo(12),"Decoder retried without backoff");
+          await draw(target,full);
+          await new Promise(resolve=>setTimeout(resolve,1050));
+          target.requestVideo(12);
+          await Promise.resolve();
+          check(target.requestVideo(12) && await coded(0,"0")==="shown","Video did not recover");
           check(!target.requestVideo(4),"Quiet tile retained coded demand");
           await draw(target,full);
         }

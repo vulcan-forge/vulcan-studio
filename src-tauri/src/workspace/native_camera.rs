@@ -174,6 +174,7 @@ enum Body {
 struct Feed {
     healthy: bool,
     demand: Option<(u8, Instant)>,
+    photo_until: Option<Instant>,
     h264: bool,
     network_fps: Option<u8>,
     // Retain ordering and health after transferring an exclusive video
@@ -196,6 +197,7 @@ struct Frame {
     jpeg: Arc<Vec<u8>>,
     previous_ms: Option<u64>,
     id: uuid::Uuid,
+    timing: Option<(Instant, u64)>,
 }
 
 // One spare per camera, at most 1.25 MiB per robot. Outlier frames still
@@ -204,6 +206,7 @@ const MAX_SPARE: usize = 256 * 1024;
 impl Feed {
     fn clear_images(&mut self) {
         self.scene = Default::default();
+        self.photo_until = None;
         self.published = None;
         self.latest = None;
         self.original = None;
@@ -234,7 +237,12 @@ impl State {
         let now = Instant::now();
         let mut requested = false;
         for f in &self.feeds {
-            if f.healthy && f.demand.is_some_and(|(_, until)| until > now) {
+            if f.healthy
+                && (f.demand.is_some_and(|(_, until)| until > now)
+                    // The one-shot photo lease expires at the read deadline.
+                    // Count a still-waiting reader when checking for a stall.
+                    || f.signal.receiver_count() > 0)
+            {
                 requested = true;
                 if f.published.is_some_and(|(_, at)| {
                     now.saturating_duration_since(at) < Duration::from_millis(500)
@@ -280,6 +288,7 @@ impl Link {
                 feeds: std::array::from_fn(|_| Feed {
                     healthy: false,
                     demand: None,
+                    photo_until: None,
                     h264: false,
                     network_fps: None,
                     scene: Default::default(),
@@ -315,10 +324,10 @@ impl Link {
 
     #[cfg(test)]
     fn rates(&self) -> Option<String> {
-        self.subscription(false).map(|(rates, _, _)| rates)
+        self.subscription(false).map(|(rates, _, _, _)| rates)
     }
 
-    fn subscription(&self, supported: bool) -> Option<(String, Option<usize>, u8)> {
+    fn subscription(&self, supported: bool) -> Option<(String, Option<usize>, u8, u8)> {
         let mut state = self.state.lock().unwrap();
         if !state.live() {
             return None;
@@ -330,8 +339,14 @@ impl Link {
         // steal the stream from the operator's highest-rate view.
         let mut video = None;
         let mut highest = 7;
+        let mut photos = 0u8;
         for (i, feed) in feeds.iter_mut().enumerate() {
             feed.network_fps = None;
+            if feed.healthy && feed.photo_until.is_some_and(|until| until > now) {
+                photos |= 1 << i;
+            } else {
+                feed.photo_until = None;
+            }
             if let Some((rate, _)) = feed
                 .demand
                 .filter(|(_, until)| feed.healthy && now < *until)
@@ -342,12 +357,17 @@ impl Link {
                 }
             } else {
                 feed.demand = None;
-                feed.clear_images();
+                if feed.photo_until.is_none() && feed.signal.receiver_count() == 0 {
+                    feed.clear_images();
+                }
             }
         }
         let mut rates = String::with_capacity(96);
         for (i, feed) in feeds.iter_mut().enumerate() {
-            if let Some((requested, _)) = feed.demand {
+            if let Some((requested, _)) = feed
+                .demand
+                .or_else(|| feed.photo_until.map(|until| (1, until)))
+            {
                 let rate = network.rate(requested, video == Some(i));
                 feed.network_fps = (rate < requested).then_some(rate);
                 if !rates.is_empty() {
@@ -360,7 +380,7 @@ impl Link {
             *network = Congestion::default();
             rates.push('-');
         }
-        Some((rates, video, network.profile()))
+        Some((rates, video, network.profile(), photos))
     }
 
     // Take the spare under the state lock. Socket reads and any growth
@@ -404,6 +424,7 @@ impl Link {
         );
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn publish_image(
         &self,
@@ -414,6 +435,30 @@ impl Link {
         preview: bool,
         previous_ms: Option<u64>,
         body: Body,
+    ) {
+        self.publish_timed(
+            index,
+            sample,
+            captured,
+            error_ms,
+            preview,
+            previous_ms,
+            body,
+            None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn publish_timed(
+        &self,
+        index: usize,
+        sample: u64,
+        captured: Instant,
+        error_ms: f64,
+        preview: bool,
+        previous_ms: Option<u64>,
+        body: Body,
+        timing: Option<(Instant, u64)>,
     ) {
         let mut state = self.state.lock().unwrap();
         if !state.live() {
@@ -465,9 +510,13 @@ impl Link {
             error_ms,
             jpeg,
             previous_ms,
+            timing,
             id,
         };
         let former = if !preview {
+            if f.photo_until.take().is_some() && f.demand.is_none() {
+                self.wake.notify_one();
+            }
             f.original.replace(frame.clone())
         } else {
             None
@@ -523,15 +572,25 @@ impl Link {
             let demand = &mut feed.demand;
             let mut priority_changed = false;
             let waking = demand.is_none_or(|(_, until)| until <= begin);
-            // A still or approved snapshot also needs an original on wake.
-            if binary || waking {
+            // Coalesce outstanding reads. A photo never revokes the
+            // operator's decoder or changes an active feed's target FPS.
+            let need_photo = !binary
+                && feed.original.as_ref().is_none_or(|v| {
+                    v.captured.elapsed().as_secs_f64() * 1000. + v.error_ms >= 500.
+                        || after.is_some_and(|last| v.sample <= last)
+                });
+            let first_photo = need_photo && feed.photo_until.is_none_or(|t| t <= begin);
+            if need_photo {
+                feed.photo_until = Some(begin + Duration::from_millis(1200));
+            }
+            if binary {
                 let rate = args["targetFps"].as_u64().unwrap_or(5).clamp(1, 15) as u8;
                 priority_changed = demand.is_some_and(|(old, _)| (old >= 8) != (rate >= 8));
                 *demand = Some((rate, begin + Duration::from_millis(1500)));
             }
             if state.task.is_none() {
                 self.start(&mut state);
-            } else if waking || changed_codec || priority_changed {
+            } else if (binary && waking) || first_photo || changed_codec || priority_changed {
                 self.wake.notify_one();
             }
             state.feeds[index].signal.subscribe()
@@ -651,6 +710,8 @@ struct PreviewHeader<'a> {
     sample_id: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     previous_ms: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stages_ms: Option<[f64; 3]>,
     clock_error_ms: f64,
     wait_ms: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -685,6 +746,19 @@ impl Frame {
                 event_driven: true,
                 sample_id: self.sample,
                 previous_ms: self.previous_ms.map(|v| v.to_string()),
+                // Kiosk preparation, estimated delivery, Studio queue.
+                // Only the delivery estimate crosses a clock boundary.
+                stages_ms: self.timing.map(|(received, host)| {
+                    let transport = received
+                        .saturating_duration_since(self.captured)
+                        .as_secs_f64()
+                        * 1000.;
+                    [
+                        host as f64,
+                        (transport - host as f64).max(0.),
+                        received.elapsed().as_secs_f64() * 1000.,
+                    ]
+                }),
                 clock_error_ms: self.error_ms,
                 wait_ms: wait.as_secs_f64() * 1000.,
                 network_fps,

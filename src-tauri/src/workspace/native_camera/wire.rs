@@ -19,6 +19,8 @@ struct Header<'a> {
     h264: bool,
     #[serde(default)]
     adaptive: bool,
+    #[serde(default)]
+    on_demand: bool,
     binding: &'a str,
     nonce: u64,
     received_ms: u64,
@@ -195,6 +197,7 @@ struct Subscription<'a> {
     supports_video: bool,
     adaptive: bool,
     requested_adaptive: bool,
+    on_demand: bool,
     requested_video: Option<usize>,
     sent: Instant,
 }
@@ -214,13 +217,14 @@ impl Subscription<'_> {
                 _ = self.renew.tick() => {
                     if self.nonce != self.last_ack {return Err(io::ErrorKind::TimedOut.into());}
                     self.nonce += 1;
-                    let (rates, slot, quality) = self.link.subscription(self.supports_video).ok_or_else(invalid)?;
+                    let (rates, slot, quality, photos) = self.link.subscription(self.supports_video).ok_or_else(invalid)?;
                     self.requested_video = slot;
                     let mut suffix = slot.map(|n| format!(" avc={n}")).unwrap_or_default();
                     self.requested_adaptive = self.adaptive;
                     if self.adaptive {
                         use std::fmt::Write;
                         write!(suffix, " adaptive={quality}").unwrap();
+                        if self.on_demand {write!(suffix," photos={photos}").unwrap();}
                     }
                     let line = format!("{} preview {rates}{suffix} {}\n", self.link.binding,self.nonce);
                     self.sent = Instant::now();
@@ -252,6 +256,7 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
         supports_video: false,
         adaptive: false,
         requested_adaptive: false,
+        on_demand: false,
         requested_video: None,
         sent: Instant::now(),
     };
@@ -293,6 +298,7 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
             active_video = sub.requested_video;
             adaptive = sub.requested_adaptive && h.adaptive;
             sub.adaptive = h.adaptive;
+            sub.on_demand = h.on_demand;
             sub.last_ack = h.nonce;
         }
         let reference = anchor.ok_or_else(invalid)?;
@@ -313,8 +319,9 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
                         .await?,
                 )
             };
-            if let Some(at) = reference.capture(meta.captured_ms, Instant::now()) {
-                link.publish_image(
+            let arrived = Instant::now();
+            if let Some(at) = reference.capture(meta.captured_ms, arrived) {
+                link.publish_timed(
                     index,
                     meta.captured_ms,
                     at,
@@ -322,6 +329,7 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
                     meta.preview,
                     meta.previous_ms,
                     image,
+                    Some((arrived, h.sent_ms - meta.captured_ms)),
                 );
             }
         }

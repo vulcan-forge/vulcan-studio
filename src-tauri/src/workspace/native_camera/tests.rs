@@ -205,10 +205,11 @@ async fn kiosk_native_camera_loopback() {
             let mut args = request(name);
             args["targetFps"] = json!(if name == "front_left" { 12 } else { 3 });
             args["h264"] = json!(video);
-            let mut count = 0;
+            let mut count:usize = 0;
             let mut coded = 0;
             let mut payload_bytes = 0;
             let mut coded_bytes = 0;
+            let mut photographed = false;
             let mut quiet = false;
             let mut ages = Vec::new();
             let start = Instant::now();
@@ -216,6 +217,7 @@ async fn kiosk_native_camera_loopback() {
                 let (meta, body) = unpack(link.read(&args).await.unwrap());
                 assert_eq!(meta["camera"], name);
                 assert_eq!(meta["eventDriven"], true);
+                assert!(meta["stagesMs"].as_array().is_some_and(|v|v.len()==3 && v.iter().all(|ms|ms.as_f64().is_some_and(|v|v>=0.))));
                 quiet |= meta["quiet"] == true;
                 payload_bytes += body.len();
                 let sample = meta["sampleId"].as_str().unwrap().parse::<u64>().unwrap();
@@ -226,6 +228,11 @@ async fn kiosk_native_camera_loopback() {
                     assert!(body.starts_with(&[0, 0, 0, 1]) || body.starts_with(&[0, 0, 1]));
                     coded += 1;
                     coded_bytes += body.len();
+                    if !photographed && start.elapsed()>Duration::from_secs(1) {
+                        let Some(Payload::Json(photo))=link.read(&json!({"camera":name})).await.unwrap() else {panic!()};
+                        assert!(STANDARD.decode(photo["jpegBase64"].as_str().unwrap()).unwrap().starts_with(&[255,216]));
+                        photographed=true;
+                    }
                 } else if meta["unchanged"] == true {
                     assert!(body.is_empty());
                     assert_eq!(meta["frameId"], args["ifFrameId"]);
@@ -244,7 +251,7 @@ async fn kiosk_native_camera_loopback() {
                 assert!(payload_bytes < 2 * 1024, "stationary frame decoded repeatedly");
             }
             if name == "front_left" && video {
-                assert!(coded > 0 && coded < count);
+                assert!(photographed && coded >= count.saturating_sub(5), "unnecessary JPEGs: {coded}/{count}");
                 eprintln!("{coded}/{count} negotiated H.264 samples ({coded_bytes} AVC bytes)");
             }
             ages.sort_by(f64::total_cmp);
@@ -390,6 +397,11 @@ async fn silent_delivery_retires_the_camera_socket_but_not_a_healthy_sibling() {
     let until = Instant::now() + Duration::from_secs(2);
     link.publish(1, 1, Instant::now(), 1., false, vec![1]);
     let mut state = link.state.lock().unwrap();
+    assert!(!state.delivery_stalled());
+    let waiting = state.feeds[0].signal.subscribe();
+    state.feeds[0].photo_until = Some(Instant::now());
+    assert!(state.delivery_stalled());
+    drop(waiting);
     assert!(!state.delivery_stalled());
     state.feeds[0].demand = Some((5, until));
     assert!(state.delivery_stalled());
@@ -570,5 +582,41 @@ async fn repeats_are_bound_to_the_exact_original_feed_and_current_epoch() {
     link.state.lock().unwrap().feeds[0].clear_images();
     link.publish_image(0, 9, at, 1., false, None, Body::Repeat(8));
     assert!(link.state.lock().unwrap().feeds[0].original.is_none());
+    link.close();
+}
+
+#[tokio::test]
+async fn concurrent_stills_share_a_request_without_downgrading_video() {
+    let link = fixture();
+    {
+        let mut s = link.state.lock().unwrap();
+        s.feeds[0].demand = Some((12, Instant::now() + Duration::from_secs(2)));
+        s.feeds[0].h264 = true;
+    }
+    let args = json!({"camera":NAMES[0]});
+    let pair = async { tokio::join!(link.read(&args), link.read(&args)) };
+    tokio::pin!(pair);
+    assert!(tokio::time::timeout(Duration::from_millis(5), &mut pair)
+        .await
+        .is_err());
+    assert_eq!(
+        link.subscription(true),
+        Some(("front_left:12".into(), Some(0), 0, 1))
+    );
+    link.publish(1, 1, Instant::now(), 1., false, vec![3]);
+    link.publish(0, 1, Instant::now(), 1., true, vec![4]);
+    assert_eq!(link.subscription(true).unwrap().3, 1);
+    link.publish(0, 2, Instant::now(), 1., false, vec![5]);
+    let (a, b) = pair.await;
+    for result in [a, b] {
+        let Some(Payload::Json(photo)) = result.unwrap() else {
+            panic!()
+        };
+        assert_eq!(photo["jpegBase64"], "BQ==");
+    }
+    assert_eq!(
+        link.subscription(true),
+        Some(("front_left:12".into(), Some(0), 0, 0))
+    );
     link.close();
 }

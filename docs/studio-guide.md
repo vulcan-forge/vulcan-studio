@@ -150,7 +150,9 @@ system and WebView choose how much of the work runs on the GPU.
 A compatible Kiosk can encode one high-rate camera in H.264. Pin a view
 to prioritize it. Studio prefers hardware video decoding when available.
 On coded frames, **Renderer** shows **Direct · H.264** or **WebGL · H.264**.
-Full-size JPEGs continue between coded frames for snapshots and fallback.
+With on-demand support, Studio requests a fresh full-size JPEG only when a
+photo needs one. Older hosts continue to interleave JPEGs. If the encoder
+fails, Kiosk can deliver JPEGs while it retries video automatically.
 The optional raw capture mode requires a compatible Kiosk camera and
 encoder. See the [connector guide](universal-connector.md#optional-h264-preview).
 
@@ -179,10 +181,35 @@ Opening it adds no camera requests. The counters stay local and hold no images.
 | Skips | Frames the preview deliberately skipped. The preview cannot count losses earlier in the network. |
 | Errors | Preview reads or decodes that failed. |
 
+Each stage column shows its own P95 for new images. **Kiosk** covers
+capture through preparation for sending. **Delivery** estimates the time
+until Studio receives the body. **Queue** measures time until Rust prepares
+the reply. **IPC** estimates the transfer into the webview. **Decode + draw**
+ends after the renderer updates the tile. **Paint wait** ends at the next
+animation frame. Stage percentiles can come from different frames, so use
+the separate P95 latency column for the total.
+
 The estimate starts at the camera driver's monotonic timestamp when one
 is available. Otherwise it starts when Kiosk dequeues the frame. It ends
 at the browser's first paint opportunity. It cannot measure how long the
 physical display takes to show the pixels.
+
+#### Run a five-camera benchmark
+
+Connect to a Kiosk using the native camera link. Show all five feeds and
+choose the priority camera before opening **Camera performance**. Select
+**Run five-camera benchmark** once all five are live. Keep the grid visible
+for 30 seconds. **Cancel benchmark**, closing the panel or hiding the
+window stops the run. No extra images are requested or saved.
+
+The results show displayed FPS, repeat counts, total successful samples,
+largest capture gap, timed frames and P50, P95 and P99 latency per camera.
+A gap of 1.2 seconds, an interrupted feed, transport fallback or insufficient
+coverage marks the run incomplete. A stationary camera can have fresh
+samples with no new paint timings. Expand **Benchmark report** to copy
+the local JSON before leaving the panel. Select **Return to live** to
+resume the rolling view. For hardware comparisons repeat with the same
+priority, lighting, motion and network conditions.
 
 To compare configurations, keep the same cameras visible and use a scene with
 continuous movement. Wait five seconds before reading the table. The developer

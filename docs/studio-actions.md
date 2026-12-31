@@ -123,6 +123,13 @@ allows, that read returns the newest capture. A new sample with identical
 pixels can advance the clock without sending a second JPEG to the webview.
 After demand expires, the native connection stays open with JPEGs paused.
 A still request can wake the stream independently of the camera grid.
+On compatible Kiosks, approved reads can share a fresh original or one
+pending full-size JPEG request. The request preserves the operator's
+video priority and existing camera, session and freshness checks.
+The 30-second five-camera benchmark and stage percentiles are local
+viewer diagnostics. They depend on visible tiles and webview paint
+callbacks, so tools cannot start them or read their reports. The viewer
+can cancel the run or close the panel. No image grant is created.
 
 Studio uses existing acknowledgment timings to reduce the requested
 preview rates for a congested robot. Compatible Kiosks can also reduce

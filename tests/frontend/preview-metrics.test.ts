@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { monitorPreview, observePreviews } from "../../src/workspace/lib/preview-metrics";
+import { cameraBenchmark, monitorPreview, observePreviews, stageTimes } from "../../src/workspace/lib/preview-metrics";
 
 test("rates use measured time, while repeats refresh age without inflating displayed FPS", () => {
   const feed = monitorPreview("A", "front");
@@ -157,3 +157,47 @@ if (process.env.VULCAN_BENCH_PREVIEW === "1") {
     } finally { for (const feed of feeds) feed.close(); }
   });
 }
+
+test("capture stages separate webview scheduling from decode and the next paint", () => {
+  expect(stageTimes([7,3,2], 10, 10015, 50, 56, 60)).toEqual({
+    host: 7, delivery: 3, queue: 2, ipc: 3, decodeDraw: 6, paint: 4,
+  });
+  expect(stageTimes([7,3,2], 10, 10011, 50, 56, 60).ipc).toBe(0);
+});
+
+test("five native feeds accumulate a full independent interval without counting repeats as paints", () => {
+  const names = ["front_left","front_right","front_bottom","wrist_left","wrist_right"];
+  const feeds = names.map(name => monitorPreview("A",name));
+  const other = monitorPreview("B",names[0]!);
+  for (const fault of ["none", "stall", "late", "fallback", "remount", "cancel"]) {
+    const run = cameraBenchmark("A", 100);
+    expect(run.remaining(29120)).toBe(1);
+    expect(run.finish(29120)).toBeUndefined();
+    for (let i = 0; i < 150; i++) {
+      const capture = 100 + i/5;
+      other.record("shown", 10, 3000, capture);
+      if (i===10 && fault==="cancel") run.cancel();
+      if (i===50 && fault==="remount") feeds[1]!.suspend();
+      for (const [index,feed] of feeds.entries()) {
+        if (index === 0 && ((fault==="late" && i<145) || (fault==="stall" && i>=50 && i<60))) continue;
+        const repeat = i%2===1;
+        feed.record(repeat?"unchanged":"shown", 4, repeat?0:1024, capture, "Canvas", "active",
+          5, undefined, !(i===20 && fault==="fallback"));
+        if (!repeat) feed.presented(capture, 2, capture*1000+20, stageTimes([2,3,4],capture,capture*1000+10,0,6,10));
+      }
+    }
+    const result = run.finish(30100,130000);
+    if (fault==="cancel") expect(result).toBeUndefined();
+    else expect(result?.complete).toBe(fault==="none");
+    if (fault==="none") {
+      expect(result?.rows).toHaveLength(5);
+      expect(result?.rows[0]).toMatchObject({
+        fps: 2.5, kibPerSecond: 2.5, repeats: 75, p95Ms:20,
+        summary: {samples:150, timed:75, p50Ms:20, p99Ms:20, spanMs:29800, maxGapMs:200},
+        stages:{host:2,delivery:3,queue:4,ipc:1,decodeDraw:6,paint:4},
+      });
+    }
+    expect(run.finish(30101)).toBeUndefined();
+    expect(feeds[0]!.measuring()).toBe(false);
+  }
+});

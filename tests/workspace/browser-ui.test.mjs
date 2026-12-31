@@ -115,7 +115,7 @@ await page.addInitScript(({ frame,profile }) => {
         const header=new TextEncoder().encode(JSON.stringify({
           camera:args.camera,frameId,observedAt:Date.now()/1000-(state.expiredPreview?1:.025),unchanged,
           ...(native ? {eventDriven:true, sampleId:String(++state.sampleNumber),
-            waitMs:performance.now()-started, clockErrorMs:3, networkFps:state.networkFps} : {})
+            waitMs:performance.now()-started, clockErrorMs:3, stagesMs:[1,2,3], networkFps:state.networkFps} : {})
         })+"\n");
         const jpeg=unchanged ? new Uint8Array() : Uint8Array.from(atob(frame),c=>c.charCodeAt(0));
         const packet=new Uint8Array(header.length+jpeg.length);
@@ -1089,6 +1089,12 @@ try {
     for (const c of window.__workspaceTest.calls) if(c.command==="workspace_camera_frame")latest[c.args.camera]=c.args.targetFps;
     return Object.keys(latest).length===5 && Object.values(latest).every(fps=>fps===2);
   });
+  await perfPanel.click();
+  const benchmark = robot.getByRole("button",{name:"Run five-camera benchmark"});
+  await benchmark.click({timeout:8000});
+  await robot.getByRole("button",{name:"Cancel benchmark"}).click();
+  await benchmark.waitFor();
+  await perfPanel.click();
   await page.evaluate(()=>{Object.assign(window.__workspaceTest,{changing:false,gridTest:false,reusedFrames:0});window.dispatchEvent(new Event("online"));});
   await pin.waitFor({state:"hidden"});
   await page.waitForFunction(()=>window.__workspaceTest.reusedFrames>=2);
