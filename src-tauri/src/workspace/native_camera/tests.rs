@@ -209,12 +209,14 @@ async fn kiosk_native_camera_loopback() {
             let mut coded = 0;
             let mut payload_bytes = 0;
             let mut coded_bytes = 0;
+            let mut quiet = false;
             let mut ages = Vec::new();
             let start = Instant::now();
             while start.elapsed() < Duration::from_secs(3) {
                 let (meta, body) = unpack(link.read(&args).await.unwrap());
                 assert_eq!(meta["camera"], name);
                 assert_eq!(meta["eventDriven"], true);
+                quiet |= meta["quiet"] == true;
                 payload_bytes += body.len();
                 let sample = meta["sampleId"].as_str().unwrap().parse::<u64>().unwrap();
                 assert!(args["afterSample"].as_u64().is_none_or(|s| sample > s));
@@ -236,6 +238,10 @@ async fn kiosk_native_camera_loopback() {
                 args["afterSample"] = json!(sample);
                 args["ifFrameId"] = meta["frameId"].clone();
                 count += 1;
+            }
+            if name == "wrist_right" {
+                assert!(quiet, "a stationary scene never became quiet");
+                assert!(payload_bytes < 2 * 1024, "stationary frame decoded repeatedly");
             }
             if name == "front_left" && video {
                 assert!(coded > 0 && coded < count);
@@ -349,7 +355,7 @@ async fn video_requires_opt_in_and_never_replaces_an_original() {
         2.,
         true,
         Some(0),
-        Arc::new(vec![0, 0, 1, 101, 55]),
+        Body::Image(Arc::new(vec![0, 0, 1, 101, 55])),
     );
     let (meta, bytes) = unpack(link.read(&args).await.unwrap());
     assert_eq!(meta["previousMs"], "0");
@@ -505,13 +511,29 @@ async fn exclusive_video_packet_moves_into_ipc_without_copying_or_losing_photos(
     let mut video = Vec::with_capacity(4096);
     video.extend([0, 0, 1, 101, 55]);
     let ptr = video.as_ptr();
-    link.publish_image(0, 2, Instant::now(), 2., true, Some(0), Arc::new(video));
+    link.publish_image(
+        0,
+        2,
+        Instant::now(),
+        2.,
+        true,
+        Some(0),
+        Body::Image(Arc::new(video)),
+    );
     let Some(Payload::Preview(packet)) = link.read(&args).await.unwrap() else {
         panic!()
     };
     assert_eq!(packet.as_ptr(), ptr);
     assert!(packet.starts_with(&[0, 0, 1, 101, 55, 10]));
-    link.publish_image(0, 2, Instant::now(), 2., true, Some(0), Arc::new(vec![9]));
+    link.publish_image(
+        0,
+        2,
+        Instant::now(),
+        2.,
+        true,
+        Some(0),
+        Body::Image(Arc::new(vec![9])),
+    );
     {
         let s = link.state.lock().unwrap();
         assert!(s.feeds[0].latest.is_none());
@@ -521,5 +543,32 @@ async fn exclusive_video_packet_moves_into_ipc_without_copying_or_losing_photos(
         panic!()
     };
     assert_eq!(photo["jpegBase64"], "AQID");
+    link.close();
+}
+
+#[tokio::test]
+async fn repeats_are_bound_to_the_exact_original_feed_and_current_epoch() {
+    let link = fixture();
+    let at = Instant::now();
+    link.publish(0, 7, at, 2., false, vec![1, 2, 3]);
+    let mut args = request(NAMES[0]);
+    let (first, _) = unpack(link.read(&args).await.unwrap());
+    args["ifFrameId"] = first["frameId"].clone();
+    args["afterSample"] = json!(7);
+    link.publish_image(1, 8, at, 1., false, None, Body::Repeat(7));
+    link.publish_image(0, 8, at, 1., false, None, Body::Repeat(6));
+    {
+        let state = link.state.lock().unwrap();
+        assert!(state.feeds[1].latest.is_none());
+        assert_eq!(state.feeds[0].original.as_ref().unwrap().sample, 7);
+    }
+    link.publish_image(0, 8, at, 1., false, None, Body::Repeat(7));
+    let (next, bytes) = unpack(link.read(&args).await.unwrap());
+    assert_eq!(next["unchanged"], true);
+    assert_eq!(next["sampleId"], "8");
+    assert!(bytes.is_empty());
+    link.state.lock().unwrap().feeds[0].clear_images();
+    link.publish_image(0, 9, at, 1., false, None, Body::Repeat(8));
+    assert!(link.state.lock().unwrap().feeds[0].original.is_none());
     link.close();
 }

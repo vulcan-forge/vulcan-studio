@@ -56,6 +56,16 @@ async fn lag_reduces_the_wire_rates_then_restores_original_demand() {
             let i = NAMES.iter().position(|v| *v == name).unwrap();
             rates[i] = rate.parse::<u8>().unwrap();
         }
+        if tick > 0 {
+            assert_eq!(
+                words.next(),
+                Some(if rates[0] < normal[0] {
+                    "adaptive=1"
+                } else {
+                    "adaptive=0"
+                })
+            );
+        }
         let nonce = words.next().unwrap().parse::<u64>().unwrap();
         assert!(nonce > last);
         last = nonce;
@@ -70,7 +80,7 @@ async fn lag_reduces_the_wire_rates_then_restores_original_demand() {
         // An immediate rate change can renew twice in one clock tick.
         sleep(Duration::from_millis(2)).await;
         let stamp = 1000 + start.elapsed().as_millis() as u64;
-        let header = json!({"binding":BINDING,"nonce":nonce,"receivedMs":stamp,"sentMs":stamp,
+        let header = json!({"adaptive":true,"binding":BINDING,"nonce":nonce,"receivedMs":stamp,"sentMs":stamp,
             "frames":[{"name":NAMES[0],"bytes":5,"capturedMs":stamp,"preview":false}]});
         let header = serde_json::to_vec(&header).unwrap();
         let mut packet = (header.len() as u32).to_be_bytes().to_vec();

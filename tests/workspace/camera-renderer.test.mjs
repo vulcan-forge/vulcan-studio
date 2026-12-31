@@ -149,6 +149,18 @@ try {
         }
         await enc.flush(); enc.close();
         check(packets.length===3 && packets[0].key && packets[2].key,"Missing test IDR");
+        for (const [width,height] of [[240,180],[160,120]]) {
+          const encoder = new VideoEncoder({output:chunk=>{
+            const bytes = new Uint8Array(chunk.byteLength); chunk.copyTo(bytes);
+            packets.push({bytes,key:chunk.type==="key"});
+          },error:e=>{throw e;}});
+          encoder.configure({...config,width,height});
+          frameSource.width=width; frameSource.height=height;
+          frameSource.getContext("2d").drawImage(left,0,0,width,height);
+          const frame=new VideoFrame(frameSource,{timestamp:0});
+          encoder.encode(frame,{keyFrame:true});frame.close();
+          await encoder.flush();encoder.close();
+        }
         const targets = [[a,left,"WebGL"]];
         if (canDirect) targets.push([direct,front,"Direct"]);
         for (const [target,output,kind] of targets) {
@@ -170,6 +182,10 @@ try {
           check(await coded(1,"9")==="retry","Missing reference was decoded");
           check(await coded(2,"0")==="shown","Resync failed");
           checkPixels(output,320,240);
+          for (const [index,width,height] of [[3,240,180],[4,160,120],[0,320,240]]) {
+            check(await coded(index,"0")==="shown","Adaptive IDR failed");
+            checkPixels(output,width,height);
+          }
           check(!target.requestVideo(4),"Quiet tile retained coded demand");
           await draw(target,full);
         }

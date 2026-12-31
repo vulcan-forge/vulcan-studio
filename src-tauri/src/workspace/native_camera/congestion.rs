@@ -19,6 +19,10 @@ pub(super) enum Delay {
 }
 
 impl Congestion {
+    pub(super) fn profile(&self) -> u8 {
+        self.level.min(2)
+    }
+
     pub(super) fn observe(&mut self, now: Instant, delay: Delay) -> bool {
         // Bias towards command traffic. One control RTT should still fit
         // comfortably inside the actor's 50 ms renewal cadence.
@@ -145,7 +149,7 @@ mod tests {
         // The original highest rate wins AVC even under a severe cut.
         assert_eq!(
             one.subscription(true),
-            Some(("front_left:4,front_bottom:8".into(), Some(1)))
+            Some(("front_left:4,front_bottom:8".into(), Some(1), 2))
         );
         assert_eq!(two.rates().unwrap(), "front_left:10,front_bottom:15");
         hub.report_with_control(report("192.168.1.20"), Duration::ZERO);

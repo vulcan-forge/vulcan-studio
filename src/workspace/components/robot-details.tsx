@@ -115,8 +115,10 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
         cursor = undefined;
         const binary = data.video?.bytes ?? data.jpeg;
         bytes = binary?.byteLength ?? data.jpegBase64?.length ?? 0;
+        // A native scene result avoids synchronous pixel readback in the webview.
+        const sample = data.event?.quiet === undefined ? pace.sample : undefined;
         const advance = (loadMs: number, unchanged: boolean) => {
-          delay = pace.delay(loadMs, bytes, unchanged);
+          delay = pace.delay(loadMs, bytes, unchanged, data.event?.quiet);
           if (data.event) {
             cursor = {afterSample: data.event.sampleId, minIntervalMs: Math.min(delay, 500)};
           }
@@ -155,7 +157,7 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
             // A binary preview owns one disposable IPC buffer. Old and new
             // Kiosks can use the same renderer without changing transport.
             const result = binary && !still
-              ? await renderer.draw(binary, obsolete, pace.sample, true, data.video) : "fallback";
+              ? await renderer.draw(binary, obsolete, sample, true, data.video) : "fallback";
             if (result === "retry" || (data.video && result === "fallback")) {
               if (data.video) cursor = {afterSample:data.video.sampleId, minIntervalMs:0};
               frameId = undefined;
@@ -182,7 +184,7 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
                 candidate.src = nextUrl ?? "data:image/jpeg;base64," + data.jpegBase64;
                 await candidate.decode();
                 if (obsolete()) return;
-                if (!still) pace.sample(candidate);
+                if (!still) sample?.(candidate);
                 picture.src = candidate.src;
                 if (picture.hidden) picture.hidden = false;
                 if (!screen.hidden) {

@@ -1,5 +1,6 @@
 //! Per-worker, connector-bound Kiosk camera links. Only the validated
 //! observation lifecycle can install an endpoint. A webview cannot select one.
+mod analysis;
 mod congestion;
 mod wire;
 use super::robot_io::Payload;
@@ -165,6 +166,11 @@ struct State {
     network: Congestion,
 }
 
+enum Body {
+    Image(Arc<Vec<u8>>),
+    Repeat(u64),
+}
+
 struct Feed {
     healthy: bool,
     demand: Option<(u8, Instant)>,
@@ -176,6 +182,7 @@ struct Feed {
     latest: Option<Frame>,
     original: Option<Frame>,
     spare: Option<Arc<Vec<u8>>>,
+    scene: analysis::Scene,
     signal: watch::Sender<()>,
 }
 
@@ -196,6 +203,7 @@ struct Frame {
 const MAX_SPARE: usize = 256 * 1024;
 impl Feed {
     fn clear_images(&mut self) {
+        self.scene = Default::default();
         self.published = None;
         self.latest = None;
         self.original = None;
@@ -274,6 +282,7 @@ impl Link {
                     demand: None,
                     h264: false,
                     network_fps: None,
+                    scene: Default::default(),
                     published: None,
                     latest: None,
                     original: None,
@@ -306,10 +315,10 @@ impl Link {
 
     #[cfg(test)]
     fn rates(&self) -> Option<String> {
-        self.subscription(false).map(|(rates, _)| rates)
+        self.subscription(false).map(|(rates, _, _)| rates)
     }
 
-    fn subscription(&self, supported: bool) -> Option<(String, Option<usize>)> {
+    fn subscription(&self, supported: bool) -> Option<(String, Option<usize>, u8)> {
         let mut state = self.state.lock().unwrap();
         if !state.live() {
             return None;
@@ -351,7 +360,7 @@ impl Link {
             *network = Congestion::default();
             rates.push('-');
         }
-        Some((rates, video))
+        Some((rates, video, network.profile()))
     }
 
     // Take the spare under the state lock. Socket reads and any growth
@@ -391,7 +400,7 @@ impl Link {
             error_ms,
             preview,
             None,
-            jpeg.into(),
+            Body::Image(jpeg.into()),
         );
     }
 
@@ -404,7 +413,7 @@ impl Link {
         error_ms: f64,
         preview: bool,
         previous_ms: Option<u64>,
-        jpeg: Arc<Vec<u8>>,
+        body: Body,
     ) {
         let mut state = self.state.lock().unwrap();
         if !state.live() {
@@ -420,16 +429,30 @@ impl Link {
             return;
         }
         let previous = if preview { &f.latest } else { &f.original };
+        let jpeg = match body {
+            Body::Image(bytes) => bytes,
+            Body::Repeat(last) => {
+                // Resolve the reference while holding the same lock used
+                // to invalidate unhealthy cameras and expired subscriptions.
+                let Some(original) = f.original.as_ref().filter(|v| {
+                    !preview && previous_ms.is_none() && v.sample == last && sample > last
+                }) else {
+                    return;
+                };
+                original.jpeg.clone()
+            }
+        };
         if (preview && f.published.is_some_and(|(last, _)| last >= sample))
             || previous.as_ref().is_some_and(|v| v.sample >= sample)
         {
             f.recycle(jpeg);
             return;
         }
-        let (id, jpeg) = if let Some(same) = previous
-            .as_ref()
-            .filter(|v| previous_ms.is_none() && v.previous_ms.is_none() && v.jpeg == jpeg)
-        {
+        let (id, jpeg) = if let Some(same) = previous.as_ref().filter(|v| {
+            previous_ms.is_none()
+                && v.previous_ms.is_none()
+                && (Arc::ptr_eq(&v.jpeg, &jpeg) || v.jpeg == jpeg)
+        }) {
             let same = (same.id, same.jpeg.clone());
             f.recycle(jpeg);
             same
@@ -521,7 +544,7 @@ impl Link {
         let deadline = tokio::time::Instant::from_std(begin + Duration::from_millis(1200));
         loop {
             changed.borrow_and_update();
-            let (frame, network_fps) = {
+            let (frame, network_fps, quiet) = {
                 let mut state = self.state.lock().unwrap();
                 if !state.live() {
                     return Err(CHANGED.into());
@@ -534,6 +557,12 @@ impl Link {
                     };
                 }
                 let active = state.active;
+                let analyze = binary
+                    && state.feeds.iter().enumerate().any(|(i, feed)| {
+                        i != index
+                            && feed.healthy
+                            && feed.demand.is_some_and(|(_, end)| end > begin)
+                    });
                 let f = &mut state.feeds[index];
                 if !f.healthy {
                     return Err(STALE.into());
@@ -559,11 +588,22 @@ impl Link {
                 } else {
                     frame.cloned()
                 };
-                (frame, f.network_fps)
+                let quiet = if analyze {
+                    frame.is_some()
+                        && f.original.as_ref().is_some_and(|v| {
+                            v.captured.elapsed() < Duration::from_millis(500) && f.scene.observe(v)
+                        })
+                } else {
+                    if binary {
+                        f.scene = Default::default();
+                    }
+                    false
+                };
+                (frame, f.network_fps, quiet)
             };
             if let Some(frame) = frame {
                 let (captured, error_ms) = (frame.captured, frame.error_ms);
-                let reply = frame.reply(index, args, begin.elapsed(), network_fps);
+                let reply = frame.reply(index, args, begin.elapsed(), network_fps, quiet);
                 let state = self.state.lock().unwrap();
                 if !state.live()
                     || !state.active
@@ -605,6 +645,7 @@ struct PreviewHeader<'a> {
     frame_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     unchanged: Option<bool>,
+    quiet: bool,
     event_driven: bool,
     #[serde(serialize_with = "sample_text")]
     sample_id: u64,
@@ -621,7 +662,14 @@ fn sample_text<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Er
 }
 
 impl Frame {
-    fn reply(self, index: usize, args: &Value, wait: Duration, network_fps: Option<u8>) -> Payload {
+    fn reply(
+        self,
+        index: usize,
+        args: &Value,
+        wait: Duration,
+        network_fps: Option<u8>,
+        quiet: bool,
+    ) -> Payload {
         let observed_at = wall() - self.captured.elapsed().as_secs_f64();
         let mut text = [0; 32];
         let id: &str = self.id.simple().encode_lower(&mut text);
@@ -633,6 +681,7 @@ impl Frame {
                 observed_at,
                 frame_id: known.map(|_| id),
                 unchanged: unchanged.then_some(true),
+                quiet,
                 event_driven: true,
                 sample_id: self.sample,
                 previous_ms: self.previous_ms.map(|v| v.to_string()),

@@ -108,6 +108,14 @@ cameras-only view. When multiple tiles are visible, quiet unpinned views
 can drop to 2 FPS to free capacity for active views. Hidden tiles stop
 requesting previews. This changes preview scheduling only.
 
+On the native camera link, Studio samples a 40 × 30 grayscale thumbnail
+of the original JPEG in a Rust background task. It samples at most once
+every 450 ms per feed while multiple cameras are requested. Exact repeats
+reuse the prior result. After two seconds without a significant change,
+the tile can yield bandwidth. The webview skips pixel readback when this
+native signal is present. Legacy streams retain local canvas sampling.
+These hints affect preview pacing only. Agents receive no new image access.
+
 With a compatible Kiosk, Rust receives camera data over TCP 5559.
 The existing observation channel still supplies identity, motor state and
 camera health. Each visible tile has one pending read. When its frame budget
@@ -117,7 +125,9 @@ After demand expires, the native connection stays open with JPEGs paused.
 A still request can wake the stream independently of the camera grid.
 
 Studio uses existing acknowledgment timings to reduce the requested
-preview rates for a congested robot. This changes no control deadlines,
+preview rates for a congested robot. Compatible Kiosks can also reduce
+[preview resolution and video bitrate](universal-connector.md#adaptive-previews-and-jpeg-repeats)
+and omit repeated JPEG bodies on the LAN. This changes no control deadlines,
 permissions or photo requirements. The Camera performance panel reports
 per-feed network caps, local traffic, rendering path, decode timing and
 estimated capture-to-display latency. Tile health, renderer and retry

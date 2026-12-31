@@ -235,3 +235,25 @@ test("coded previews require a native sample and a strictly earlier reference", 
   expect(()=>parsePreview(coded(),"wrist")).toThrow();
   expect(()=>parsePreview(packet(jpeg,false,{previousMs:"0"}),"front")).toThrow();
 });
+
+test("native activity controls quiet budgets without canvas readback or overriding a pin", () => {
+  const a = previewPacer(), b = previewPacer();
+  const event = {eventDriven:true, sampleId:"24", waitMs:5, quiet:true};
+  const hint = parsePreview(packet(jpeg,false,event),"front").event?.quiet;
+  expect(hint).toBe(true);
+  expect(parsePreview(packet(jpeg,false,{...event,quiet:"true"}),"front").event?.quiet).toBeUndefined();
+  a.visible(true); b.visible(true);
+  try {
+    a.delay(3, 100, false, hint);
+    expect(a.activity()).toBe("Quiet");
+    expect(a.targetFps()).toBe(2);
+    a.delay(3, 0, true, false);
+    expect(a.activity()).toBe("Normal");
+    a.prioritize(true);
+    a.delay(3, 100, false, hint);
+    expect(a.activity()).toBe("Pinned");
+    expect(a.targetFps()).toBe(15);
+  } finally {
+    a.visible(false); b.visible(false);
+  }
+});

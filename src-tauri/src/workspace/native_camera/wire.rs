@@ -1,5 +1,5 @@
 //! Camera-only Kiosk protocol. The peer never supplies a route or command.
-use super::{Delay, Link, NAMES};
+use super::{Body, Delay, Link, NAMES};
 use serde::Deserialize;
 use std::{
     io::{self, ErrorKind},
@@ -17,6 +17,8 @@ use tokio::{
 struct Header<'a> {
     #[serde(default)]
     h264: bool,
+    #[serde(default)]
+    adaptive: bool,
     binding: &'a str,
     nonce: u64,
     received_ms: u64,
@@ -29,6 +31,7 @@ struct Header<'a> {
 #[serde(rename_all = "camelCase")]
 struct Meta<'a> {
     previous_ms: Option<u64>,
+    repeat_ms: Option<u64>,
     name: &'a str,
     bytes: usize,
     captured_ms: u64,
@@ -64,7 +67,17 @@ async fn directory<'a>(
     for meta in &header.frames {
         let i = meta.index()?;
         if seen[i]
-            || !(4..=1_048_576).contains(&meta.bytes)
+            || match meta.repeat_ms {
+                Some(previous) => {
+                    !header.adaptive
+                        || meta.preview
+                        || meta.previous_ms.is_some()
+                        || meta.bytes != 0
+                        || previous == 0
+                        || previous >= meta.captured_ms
+                }
+                None => !(4..=1_048_576).contains(&meta.bytes),
+            }
             || meta.captured_ms > header.sent_ms
             || meta.previous_ms.is_some_and(|prev| {
                 !header.h264 || !meta.preview || prev >= meta.captured_ms || meta.bytes > 262144
@@ -180,6 +193,8 @@ struct Subscription<'a> {
     nonce: u64,
     last_ack: u64,
     supports_video: bool,
+    adaptive: bool,
+    requested_adaptive: bool,
     requested_video: Option<usize>,
     sent: Instant,
 }
@@ -199,9 +214,14 @@ impl Subscription<'_> {
                 _ = self.renew.tick() => {
                     if self.nonce != self.last_ack {return Err(io::ErrorKind::TimedOut.into());}
                     self.nonce += 1;
-                    let (rates, slot) = self.link.subscription(self.supports_video).ok_or_else(invalid)?;
+                    let (rates, slot, quality) = self.link.subscription(self.supports_video).ok_or_else(invalid)?;
                     self.requested_video = slot;
-                    let suffix = slot.map(|n| format!(" avc={n}")).unwrap_or_default();
+                    let mut suffix = slot.map(|n| format!(" avc={n}")).unwrap_or_default();
+                    self.requested_adaptive = self.adaptive;
+                    if self.adaptive {
+                        use std::fmt::Write;
+                        write!(suffix, " adaptive={quality}").unwrap();
+                    }
                     let line = format!("{} preview {rates}{suffix} {}\n", self.link.binding,self.nonce);
                     self.sent = Instant::now();
                     timeout(Duration::from_millis(150), self.write.write_all(line.as_bytes())).await??;
@@ -230,10 +250,13 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
         nonce: 0,
         last_ack: 0,
         supports_video: false,
+        adaptive: false,
+        requested_adaptive: false,
         requested_video: None,
         sent: Instant::now(),
     };
     let mut active_video = None;
+    let mut adaptive = false;
     let mut anchor: Option<Anchor> = None;
     let mut last_host_time = 0;
     let mut bytes = [0; 4096];
@@ -252,21 +275,44 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
             }) {
                 anchor = Some(sample);
             }
+            // Do not spend a whole 750 ms renewal interval streaming
+            // JPEGs when the very first acknowledgement advertises AVC.
+            if sub.last_ack == 0
+                && (h.adaptive || h.h264)
+                && link
+                    .state
+                    .lock()
+                    .unwrap()
+                    .feeds
+                    .iter()
+                    .any(|f| f.demand.is_some())
+            {
+                sub.renew.reset_immediately();
+            }
             sub.supports_video = h.h264;
             active_video = sub.requested_video;
+            adaptive = sub.requested_adaptive && h.adaptive;
+            sub.adaptive = h.adaptive;
             sub.last_ack = h.nonce;
         }
         let reference = anchor.ok_or_else(invalid)?;
         for meta in &h.frames {
-            if meta.previous_ms.is_some() && active_video != Some(meta.index()?) {
+            if (meta.repeat_ms.is_some() && !adaptive)
+                || (meta.previous_ms.is_some() && active_video != Some(meta.index()?))
+            {
                 return Err(invalid());
             }
         }
         for meta in &h.frames {
             let index = meta.index()?;
-            let image = sub
-                .reading(read_image(&mut input, link, index, meta))
-                .await?;
+            let image = if let Some(previous) = meta.repeat_ms {
+                Body::Repeat(previous)
+            } else {
+                Body::Image(
+                    sub.reading(read_image(&mut input, link, index, meta))
+                        .await?,
+                )
+            };
             if let Some(at) = reference.capture(meta.captured_ms, Instant::now()) {
                 link.publish_image(
                     index,
@@ -495,7 +541,8 @@ mod tests {
                 }
                 link.publish(i, tick as u64, Instant::now(), 1., false, image);
                 let frame = link.state.lock().unwrap().feeds[i].latest.clone().unwrap();
-                let Payload::Preview(body) = frame.reply(i, &args, Duration::ZERO, None) else {
+                let Payload::Preview(body) = frame.reply(i, &args, Duration::ZERO, None, false)
+                else {
                     panic!()
                 };
                 std::hint::black_box(body);

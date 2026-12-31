@@ -6,7 +6,7 @@ export type PreviewCursor = { afterSample: string; minIntervalMs: number };
 
 type Preview = {
   // Only a native binary response can opt into the next-sample wait.
-  event?: { sampleId: string; waitMs: number; clockErrorMs?: number; networkFps?: number };
+  event?: { sampleId: string; waitMs: number; clockErrorMs?: number; networkFps?: number; quiet?: boolean };
   observedAt: number;
   frameId?: string;
   unchanged?: boolean;
@@ -50,6 +50,7 @@ export function parsePreview(packet: ArrayBuffer, camera: string, known?: string
         !Number.isFinite(info.waitMs) || info.waitMs < 0)
       throw new Error("Invalid camera sample.");
     metadata.event = {sampleId: info.sampleId, waitMs: info.waitMs};
+    if (typeof info.quiet === "boolean") metadata.event.quiet = info.quiet;
     if (Number.isFinite(info.clockErrorMs) && info.clockErrorMs >= 0)
       metadata.event.clockErrorMs = info.clockErrorMs;
     if (Number.isInteger(info.networkFps) && info.networkFps >= 1 && info.networkFps <= 15)
@@ -224,8 +225,10 @@ export function previewPacer() {
     targetFps() {
       return Math.max(1, Math.round(ceiling()));
     },
-    delay(elapsedMs: number, bytes: number, unchanged: boolean) {
-      if (unchanged && visible && !pinned && visibleFeeds > 1)
+    delay(elapsedMs: number, bytes: number, unchanged: boolean, nativeQuiet?: boolean) {
+      if (nativeQuiet !== undefined) {
+        setQuiet(nativeQuiet && visible && !pinned && visibleFeeds > 1);
+      } else if (unchanged && visible && !pinned && visibleFeeds > 1)
         setQuiet(scene.quiet(undefined, performance.now()));
       if (bytes > 0) frameBytes = bytes;
       // Leave at least 40% of the period free for controls and UI work.

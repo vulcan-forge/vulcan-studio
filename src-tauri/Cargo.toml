@@ -23,6 +23,7 @@ desktop = []
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+zune-jpeg = "0.5.19"
 base64 = "0.22"
 tar = "0.4"
 flate2 = "1"

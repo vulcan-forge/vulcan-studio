@@ -145,6 +145,35 @@ The optional binary preview field `networkFps` reports the lower requested
 rate. It is absent at normal rates. The Kiosk can still send original JPEGs
 for snapshots and apply its own bandwidth controls.
 
+### Adaptive previews and JPEG repeats
+
+After a Kiosk advertises `adaptive: true`, Studio can append a quality
+request after the optional AVC selection and before the nonce.
+
+    device:boot:revision preview front_left:12,wrist_left:3 avc=0 adaptive=1 7
+
+| Profile | Preview resolution | H.264 target | H.264 maximum |
+| --- | --- | --- | --- |
+| 0 | 320 × 240 | 400 kbit/s | 600 kbit/s |
+| 1 | 240 × 180 | 240 kbit/s | 360 kbit/s |
+| 2 | 160 × 120 | 120 kbit/s | 180 kbit/s |
+
+Studio uses the existing delay levels and recovery windows. Kiosk can
+select a smaller profile under local send pressure. The settings apply
+to supplemental previews. Original JPEGs for photos keep their resolution.
+A profile change starts a fresh H.264 keyframe chain. Starts are separated
+by at least three seconds. On an active first subscription, Studio can
+request the advertised capabilities immediately after the first reply.
+
+The same opt-in allows a full JPEG identical to the preceding original on
+that camera to carry `bytes: 0` and `repeatMs` identifying the previous
+capture. The new capture still has its own timestamp. Studio requires an
+exact reference to the cached original and checks freshness as usual. A
+missing reference is skipped until a full image arrives. Kiosk resends
+the full body at least once per second when identical samples continue
+to arrive at regular intervals. Miniatures and coded video cannot be
+repeat references. Older peers exchange ordinary payloads.
+
 ### Optional H.264 preview
 
 On port 5559 a Kiosk configured for hardware encoding returns `h264: true`
@@ -166,6 +195,12 @@ one raw input for `SOURCCEY_H264_ENCODER`. Use the installed camera name.
 Raw capture increases USB traffic. Leave it unset on unverified hardware.
 The encoder can consume raw pixels directly, skipping an intermediate
 JPEG decode. Studio uses the same protocol in either mode.
+
+For JPEG input the Kiosk supplies planar YUV 4:2:0 to FFmpeg. On verified
+Linux hardware, the optional host setting `SOURCCEY_H264_DMABUF=1` allows
+a packed YUYV feed to share dequeued camera storage with the encoder worker.
+This skips the copy into a Rust frame buffer. FFmpeg still reads from a pipe.
+The default remains copied capture. Studio needs no additional settings.
 
 The selected feed keeps three original JPEG slots per second. Only
 supplemental preview slots can carry H.264. Every encoded entry has

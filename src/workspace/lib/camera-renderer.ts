@@ -129,7 +129,11 @@ function videoStream() {
           try { active.decode(chunk); }
           catch (error) { clearTimeout(timer); pending = undefined; reject(error); }
         });
-        if (!frame || frame.displayWidth !== 320 || frame.displayHeight !== 240) {
+        // Each negotiated profile starts with a self-contained IDR. Keep
+        // the decoder warm across resolution changes, accepting only 4:3 profiles.
+        if (!frame || !((frame.displayWidth === 320 && frame.displayHeight === 240) ||
+            (frame.displayWidth === 240 && frame.displayHeight === 180) ||
+            (frame.displayWidth === 160 && frame.displayHeight === 120))) {
           frame?.close();
           if (codec === active) failed = true;
           close();
