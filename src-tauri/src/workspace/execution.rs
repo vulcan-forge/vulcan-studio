@@ -347,13 +347,13 @@ async fn live_for(robot: &Value, compact: bool) -> Result<Value, String> {
     if !history().get(id).is_some_and(|h| h.connected && h.ip.as_deref() == Some(ip)) {
         return Err("Connect this robot first".into());
     }
-    let data = super::robot_io::request(
+    let mut data = super::robot_io::request(
         &app()?, "status", json!({"ipAddress":ip,"jointFeedback":compact}),
     ).await?;
     data["connections"]
-        .as_array()
-        .and_then(|list| list.iter().find(|c| c["ipAddress"] == ip))
-        .cloned()
+        .as_array_mut()
+        .and_then(|list| list.iter_mut().find(|c| c["ipAddress"] == ip))
+        .map(Value::take)
         .ok_or("Robot observation link is unavailable. Reconnect the robot.".into())
 }
 fn camera_request(id: &str, ip: &str, args: &Value) -> Result<Value, String> {
@@ -365,10 +365,11 @@ fn camera_request(id: &str, ip: &str, args: &Value) -> Result<Value, String> {
 }
 
 pub(super) async fn binary_preview(robot: &Value, args: &Value, target_fps: Option<u8>,
-                                   after: Option<u64>, interval: u16) -> Result<Vec<u8>, String> {
+                                   after: Option<u64>, interval: u16, h264: bool) -> Result<Vec<u8>, String> {
     validate("get_robot_camera", args)?;
     let (id, ip) = target(robot)?;
     let mut request = camera_request(id, ip, args)?;
+    request["h264"] = json!(h264);
     request["afterSample"] = json!(after);
     request["minIntervalMs"] = json!(interval);
     request["targetFps"] = json!(target_fps.map(|fps| fps.clamp(1, 15)));
@@ -505,7 +506,7 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
             json!({"status":if errors.is_empty(){"stop_sent"}else{"stop_incomplete"},"errors":errors,"physicalStopConfirmed":false}),
         );
     }
-    // The worker checks the observation's age at read time. Avoid fetching
+    // The transport checks the observation's age at read time. Avoid fetching
     // the entire status payload again for every camera and every frame.
     if name == "get_robot_camera" {
         return super::robot_io::request(&app, "camera", camera_request(id, ip, args)?).await;
@@ -513,24 +514,33 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
     // A delayed status read or operation lock must not turn an old intent
     // into a fresh servo command after the UI's cancellation deadline.
     let submitted_ms = chrono::Utc::now().timestamp_millis();
-    let connection = live_for(robot, matches!(name, "drive_robot" | "step_robot_joint")).await?;
-    if connection["status"] != "connected"
-        || connection["observationAgeSeconds"].as_f64().is_none_or(|age| age > 0.75)
-    {
-        return Err("Fresh robot observations are required. Waiting for the connection.".into());
-    }
-    let profile = &connection["observation"]["telemetry"]["capabilities"]["connector"];
-    if let Some(parts) = profile["parts"].as_array() {
-        let part = match name {
-            "drive_robot" if args["direction"]=="up" || args["direction"]=="down" => "lift",
-            "drive_robot" => "base",
-            "step_robot_joint" => args["side"].as_str().unwrap_or_default(),
-            _ => "",
-        };
-        if !part.is_empty() && !parts.iter().any(|p| p == part) {
+    let part = match name {
+        "drive_robot" if args["direction"]=="up" || args["direction"]=="down" => "lift",
+        "drive_robot" => "base",
+        "step_robot_joint" => args["side"].as_str().unwrap_or_default(),
+        _ => return Err("Unknown robot operation".into()),
+    };
+    let native = {
+        let entries = history();
+        let endpoint = entries.get(id).filter(|h| h.connected && h.ip.as_deref() == Some(ip))
+            .and_then(|h| h.endpoint.as_ref()).ok_or("Connect this robot first")?;
+        super::robot_io::motion_epoch(ip, endpoint, part)
+    };
+    let epoch = if let Some(epoch) = native {
+        Some(Value::String(epoch?))
+    } else {
+        let connection = live_for(robot, true).await?;
+        if connection["status"] != "connected"
+            || connection["observationAgeSeconds"].as_f64().is_none_or(|age| age > 0.75)
+        {
+            return Err("Fresh robot observations are required. Waiting for the connection.".into());
+        }
+        let profile = &connection["observation"]["telemetry"]["capabilities"]["connector"];
+        if profile["parts"].as_array().is_some_and(|parts| !parts.iter().any(|p| p == part)) {
             return Err("Operation unavailable for this robot profile.".into());
         }
-    }
+        connection.get("linkEpoch").cloned()
+    };
     let _operation = OPERATION.lock().await;
     if super::camera_teleop::occupied(id).await {
         return Err("Stop Teleoperator before using another controller.".into());
@@ -551,7 +561,7 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
             }
             servo
         };
-        if let Some(epoch) = args.get("link_epoch").or_else(||connection.get("linkEpoch")) {
+        if let Some(epoch) = args.get("link_epoch").or(epoch.as_ref()) {
             control["linkEpoch"] = epoch.clone();
         }
         control["controllerId"] = args.get("controller_id").cloned().unwrap_or_else(||json!(format!("desktop-{id}")));

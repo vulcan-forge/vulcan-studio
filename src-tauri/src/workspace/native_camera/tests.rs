@@ -28,11 +28,15 @@ fn unpack(reply: Option<Payload>) -> (Value, Vec<u8>) {
     let Some(Payload::Preview(packet)) = reply else {
         panic!("expected binary response")
     };
-    let n = packet.iter().position(|&b| b == 10).unwrap();
-    (
-        serde_json::from_slice(&packet[..n]).unwrap(),
-        packet[n + 1..].to_vec(),
-    )
+    let n = packet.iter().rposition(|&b| b == 10).unwrap();
+    if n + 1 == packet.len() {
+        (serde_json::from_slice(&packet[..n]).unwrap(), Vec::new())
+    } else {
+        (
+            serde_json::from_slice(&packet[n + 1..]).unwrap(),
+            packet[..n].to_vec(),
+        )
+    }
 }
 
 #[tokio::test]
@@ -156,6 +160,10 @@ async fn kiosk_native_camera_loopback() {
     use tokio::io::{AsyncBufReadExt, BufReader};
     let mut command =
         tokio::process::Command::new(std::env::var_os("KIOSK_CAMERA_FIXTURE").unwrap());
+    let video = std::env::var_os("KIOSK_AVC_FIXTURE").is_some();
+    if video {
+        command.env("SOURCCEY_H264_ENCODER", "test_libx264");
+    }
     command
         .args(["camera_fixture", "--ignored", "--nocapture"])
         .stdout(std::process::Stdio::piped())
@@ -195,7 +203,9 @@ async fn kiosk_native_camera_loopback() {
         readers.spawn(async move {
             let mut args = request(name);
             args["targetFps"] = json!(if name == "front_left" { 12 } else { 3 });
+            args["h264"] = json!(video);
             let mut count = 0;
+            let mut coded = 0;
             let mut ages = Vec::new();
             let start = Instant::now();
             while start.elapsed() < Duration::from_secs(3) {
@@ -204,7 +214,12 @@ async fn kiosk_native_camera_loopback() {
                 assert_eq!(meta["eventDriven"], true);
                 let sample = meta["sampleId"].as_str().unwrap().parse::<u64>().unwrap();
                 assert!(args["afterSample"].as_u64().is_none_or(|s| sample > s));
-                if meta["unchanged"] == true {
+                if let Some(reference) = meta["previousMs"].as_str() {
+                    assert!(video && name == "front_left");
+                    assert!(reference.parse::<u64>().unwrap() < sample);
+                    assert!(body.starts_with(&[0, 0, 0, 1]) || body.starts_with(&[0, 0, 1]));
+                    coded += 1;
+                } else if meta["unchanged"] == true {
                     assert!(body.is_empty());
                     assert_eq!(meta["frameId"], args["ifFrameId"]);
                 } else {
@@ -216,6 +231,10 @@ async fn kiosk_native_camera_loopback() {
                 args["afterSample"] = json!(sample);
                 args["ifFrameId"] = meta["frameId"].clone();
                 count += 1;
+            }
+            if name == "front_left" && video {
+                assert!(coded > 0 && coded < count);
+                eprintln!("{coded}/{count} negotiated H.264 samples");
             }
             ages.sort_by(f64::total_cmp);
             eprintln!(
@@ -307,6 +326,82 @@ async fn jpeg_spares_never_alias_a_reader_or_an_original() {
     assert!(link.state.lock().unwrap().feeds[0].spare.is_some());
     link.close();
     assert!(link.state.lock().unwrap().feeds[0].spare.is_none());
+}
+
+#[tokio::test]
+async fn video_requires_opt_in_and_never_replaces_an_original() {
+    let link = fixture();
+    let mut args = request(NAMES[0]);
+    link.publish(0, 1, Instant::now(), 2., false, vec![1, 2, 3]);
+    args["h264"] = json!(true);
+    link.read(&args).await.unwrap();
+    assert_eq!(link.subscription(false).unwrap().1, None);
+    assert_eq!(link.subscription(true).unwrap().1, Some(0));
+    link.publish_image(
+        0,
+        2,
+        Instant::now(),
+        2.,
+        true,
+        Some(0),
+        Arc::new(vec![0, 0, 1, 101, 55]),
+    );
+    let (meta, bytes) = unpack(link.read(&args).await.unwrap());
+    assert_eq!(meta["previousMs"], "0");
+    assert_eq!(bytes, vec![0, 0, 1, 101, 55]);
+    let Some(Payload::Json(photo)) = link.read(&json!({"camera":NAMES[0]})).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(photo["jpegBase64"], "AQID");
+    args["h264"] = json!(false);
+    let (meta, bytes) = unpack(link.read(&args).await.unwrap());
+    assert!(meta.get("previousMs").is_none());
+    assert_eq!(bytes, vec![1, 2, 3]);
+    assert_eq!(link.subscription(true).unwrap().1, None);
+    link.close();
+}
+
+#[tokio::test]
+async fn silent_delivery_retires_the_camera_socket_but_not_a_healthy_sibling() {
+    let link = fixture();
+    let mut pending = link.read(&request(NAMES[0])).await;
+    assert_eq!(pending.err().as_deref(), Some(STALE));
+    assert!(link.state.lock().unwrap().task.is_none());
+    assert!(link.state.lock().unwrap().retry > Instant::now());
+    // Do not release the fallback until the host confirms handoff.
+    pending = link.read(&request(NAMES[0])).await;
+    assert!(pending.is_err());
+    link.state.lock().unwrap().active = false;
+    assert!(link.read(&request(NAMES[0])).await.unwrap().is_none());
+    link.close();
+
+    let link = fixture();
+    let until = Instant::now() + Duration::from_secs(2);
+    link.publish(1, 1, Instant::now(), 1., false, vec![1]);
+    let mut state = link.state.lock().unwrap();
+    assert!(!state.delivery_stalled());
+    state.feeds[0].demand = Some((5, until));
+    assert!(state.delivery_stalled());
+    state.feeds[1].demand = Some((5, until));
+    assert!(!state.delivery_stalled());
+    drop(state);
+    link.close();
+}
+
+#[tokio::test]
+async fn jpeg_growth_reuses_the_exclusive_handle_and_per_feed_expiry_releases_it() {
+    let link = fixture();
+    let buf = Arc::new(vec![0; 4096]);
+    let handle = Arc::as_ptr(&buf);
+    link.state.lock().unwrap().feeds[0].recycle(buf);
+    let buf = link.receive_buffer(0, 4097);
+    assert_eq!(Arc::as_ptr(&buf), handle);
+    assert!((5000..=MAX_SPARE).contains(&buf.capacity()));
+    link.state.lock().unwrap().feeds[0].recycle(buf);
+    link.state.lock().unwrap().feeds[1].demand = Some((3, Instant::now() + Duration::from_secs(1)));
+    assert_eq!(link.rates().unwrap(), "front_bottom:3");
+    assert!(link.state.lock().unwrap().feeds[0].spare.is_none());
+    link.close();
 }
 
 #[tokio::test]

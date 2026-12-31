@@ -3,11 +3,14 @@
 The robot and desktop share one robot host protocol. Keep `sourccey-host` running
 on the robot; do not launch a competing hardware process from the desktop.
 Discovery advertises the LAN command and observation ports (normally 5555/5556).
-The lightweight desktop worker uses the Universal Robot Connector. Opening a connection
-only subscribes to observations; it sends no motion commands.
+Connecting verifies the Universal Robot Connector and starts observations.
+It sends no motion commands. With native control enabled, allow TCP 5556
+for telemetry, 5560 for acknowledged commands and 5559 for optional video on
+the trusted LAN. Studio uses the same verified private address for all three.
+Older protocol 3 connections use the advertised ZeroMQ ports through the
+compatibility worker.
 
-Start accepting actions on the robot. Desktop keeps ZeroMQ sockets open on
-the advertised ports (default 5555 for commands and 5556 for observations).
+Start accepting actions on the robot.
 The paired browser uses the relay. On hosts advertising control.drivers the
 browser and Desktop can operate separate parts at once. Wheels, lift and
 each arm have independent claims. Releasing wheels frees them immediately.
@@ -28,13 +31,33 @@ If the panel shows **Enable**, select it to re-enable manual input. Moving focus
 to chat stops a hold and keeps your Enable setting. Click inside Controls and
 press a fresh key to resume. A stale link or lost ownership requires re-enabling.
 WASD/arrows drive, Z/X rotate, Q/E or Page Up/Down move the lift. Keyboard shortcuts
-ignore text inputs and tabs. Commands renew every 140ms with a 350ms local lease
+ignore text inputs and tabs. The first press sends immediately. Foreground
+holds target a 140 ms renewal interval with one request in flight, a 350 ms local lease
 and a 300ms deadline relative to the observed robot clock. Pointer release,
 keyboard release, blur, hiding/closing the panel, stale observations or ownership
 loss stops renewals. Fenced controller sequence numbers reject late requests.
 Release sends zero base velocity (and the observed lift hold position when needed)
 without disabling action acceptance. **Stop** explicitly sends `stop_motion` and
 disarms robot actions. Re-enable them on the robot before moving again.
+
+### Control latency
+
+Open **Controls → Control latency** to inspect the last 64 acknowledged
+commands of each kind on the selected connection. The median and P95
+measure time through receipt of the Kiosk acknowledgment in Studio.
+Keyboard and pointer presses include browser queue time when the event
+has a timestamp. Renewals and arm commands start at dispatch. Automatic
+releases start when Studio requests them. A press already delayed by
+300 ms is discarded. Release is always allowed.
+
+**UI wait** measures the delay before dispatch. **Wire round trip** spans
+the desktop socket write through the Kiosk reply. **Host dispatch** is
+the Kiosk's own processing time and is included in that round trip.
+These measurements do not assume synchronized wall clocks. A receipt
+confirms command acceptance only. Use fresh feedback to verify motion.
+Failed requests and replies without a Kiosk receipt are counted separately
+and excluded from the timing distribution. Closing the panel stops UI
+updates. Switching robots or changing link epoch starts a fresh history.
 
 Status retains all reported joint/base state, sensor JSON and desktop action/event
 history. A successful dispatch does not confirm physical movement. Check fresh

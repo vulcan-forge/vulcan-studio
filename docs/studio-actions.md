@@ -87,14 +87,23 @@ registry still returns base64 for tool calls, still photos and approved
 snapshots. The binary channel is unavailable to agents and uses the same
 camera schema, connected robot and freshness checks.
 
+Desktop drive, release, stop and joint operations use the authenticated
+registry directly from native IPC. The same schemas, target checks and
+permissions apply as on the HTTP path. The [Control latency panel](robot-control.md#control-latency)
+is local to the operator. Agents cannot generate test motion or poll this
+panel through diagnostics. A control receipt measures an acknowledgment
+and does not establish physical movement.
+
 Visible previews start at a target of 4 FPS and adjust to transfer and decode
 time, image size and repeated frames. Each feed can reach 15 FPS. The grid
 shares a target of 24 FPS and 6 MiB/s of preview payload. In Controls,
 pinning one of five visible cameras gives it a target of 12 FPS and the
 others 3 FPS each. With Controls open, the equivalent `studio_controls`
 arguments are `{"action":"camera","panel":"drive","camera":"front_left"}`.
-Use `"camera":"all"` to restore equal shares. Omitting `panel` opens the
-cameras-only view. Hidden tiles stop requesting previews.
+Use `"camera":"all"` to restore automatic allocation. Omitting `panel` opens the
+cameras-only view. When multiple tiles are visible, quiet unpinned views
+can drop to 2 FPS to free capacity for active views. Hidden tiles stop
+requesting previews. This changes preview scheduling only.
 
 With a compatible Kiosk, the desktop receives JPEGs in Rust over TCP 5559.
 The existing observation channel still supplies identity, motor state and
@@ -105,7 +114,10 @@ After demand expires, the native connection stays open with JPEGs paused.
 A still request can wake the stream independently of the camera grid.
 
 The Camera performance panel reports local traffic, decode timing and
-estimated capture-to-display latency. See the [Studio guide](studio-guide.md#camera-performance).
+estimated capture-to-display latency. Tile health, renderer and retry
+counts stay in the local view. Agents can read sensor health through
+`get_robot_observations` but cannot inspect a viewer’s pixels or drive
+its decoder or retry loop through the diagnostics panel. See the [Studio guide](studio-guide.md#camera-performance).
 The desktop rejects expired frames and checks freshness again after decode.
 The full-size image has its own 500 ms lifetime. Only full-size frames can
 satisfy photos, tool reads and approved snapshots. The cloud relay is unchanged.
@@ -150,5 +162,7 @@ A timeout leaves the outcome uncertain. Read state before retrying.
 
 The native channel has bounded pending requests, expiring IDs and separate
 capacity for stop requests. It carries commands and compact replies.
-Telemetry streams, camera frames and motor renewals stay on their original
-transports. No browser polling is added by the command channel.
+For supported Kiosks, the Rust session owns telemetry, the dedicated
+command socket and motor renewals. Camera traffic uses a separate connection.
+The desktop control shortcut still verifies the window, target, authorization
+and operation limits before dispatch. No browser polling is added.

@@ -12,13 +12,15 @@ test("rates use measured time, while repeats refresh age without inflating displ
     feed.record("skipped", 200, 1024, 103);
     feed.record("error", 400);
     expect(panel.sample(2100, 102200)).toEqual([{
-      name: "front", fps: 1, kibPerSecond: 2, meanMs: 20,
+      name: "front", fps: 1, kibPerSecond: 2, meanMs: 20, health: "Retrying", recoveries: 0,
+      renderPath: undefined, activity: undefined, targetFps: undefined,
       p95Ms: null, clockErrorMs: null, ageMs: 200, repeats: 1, skipped: 1, errors: 1,
     }]);
     expect(panel.sample(2600, 102700)[0]?.fps).toBeCloseTo(0.8);
     for (let i = 1; i < 5; i++) panel.sample(2600 + i * 1000, 102700 + i * 1000);
     expect(panel.sample(7600, 107700)[0]).toEqual({
-      name: "front", fps: 0, kibPerSecond: 0, meanMs: null,
+      name: "front", fps: 0, kibPerSecond: 0, meanMs: null, health: "Retrying", recoveries: 0,
+      renderPath: undefined, activity: undefined, targetFps: undefined,
       p95Ms: null, clockErrorMs: null, ageMs: 5700, repeats: 0, skipped: 0, errors: 0,
     });
   } finally {
@@ -40,7 +42,8 @@ test("same-name feeds stay isolated across robots, replacements and panel lifeti
     old.record("shown", 1, 512, 100);
     next.record("error", 0);
     expect(panel.sample(2000, 101000)).toEqual([{
-      name: "wrist", fps: 0, kibPerSecond: 0, meanMs: null,
+      name: "wrist", fps: 0, kibPerSecond: 0, meanMs: null, health: "Retrying", recoveries: 0,
+      renderPath: undefined, activity: undefined, targetFps: undefined,
       p95Ms: null, clockErrorMs: null, ageMs: null, repeats: 0, skipped: 0, errors: 1,
     }]);
     panel.close();
@@ -82,6 +85,23 @@ test("P95 uses timed presentations only and expires together with clock uncertai
     feed.close();
     panel.close();
   }
+});
+
+test("stream health distinguishes quiet captures, delivery gaps, retries and suspension", () => {
+  const feed=monitorPreview("A","front");
+  const panel=observePreviews("A",0);
+  try {
+    feed.record("unchanged",1,0,10,"WebGL · WebCodecs","Quiet",2);
+    expect(panel.sample(1000,10500)[0]).toMatchObject({health:"Live",activity:"Quiet",targetFps:2,fps:0});
+    expect(panel.sample(2000,11500)[0]?.health).toBe("Stalled");
+    feed.record("error",1);
+    feed.record("error",1);
+    expect(panel.sample(3000,12500)[0]?.health).toBe("Retrying");
+    feed.record("shown",1,500,13,"Image","Normal",5);
+    expect(panel.sample(4000,13050)[0]).toMatchObject({health:"Live",renderPath:"Image",recoveries:1});
+    feed.suspend();
+    expect(panel.sample(5000)).toEqual([]);
+  } finally {feed.close();panel.close();}
 });
 
 // Optional repeatable CPU benchmark, with one snapshot per simulated second.

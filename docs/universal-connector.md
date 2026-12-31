@@ -30,7 +30,7 @@ robotAccess. The kiosk vendors connector.ts verbatim to support offline builds.
 
 ## Control lifecycle
 
-1. The worker validates a profile on the first observation and caches the
+1. Studio validates a profile on the first observation and caches the
    binding. Each sample narrows the available operations with readiness and
    control.studio_parts. Camera payloads stay out of control requests.
 2. On a profiled Sourccey kiosk, select the parts in Robot before Start Robot.
@@ -46,6 +46,24 @@ robotAccess. The kiosk vendors connector.ts verbatim to support offline builds.
 Old protocol 3 hosts without a profile retain their existing behavior. They
 do not gain these identity and grant checks. Profiled shared kiosk sessions
 require bound LAN commands. A legacy client cannot acquire such a lease.
+
+## Native LAN control and observations
+
+On the default LAN ports, Studio reads bounded, single-part protocol 3
+observations from the existing ZeroMQ PUSH endpoint on TCP 5556. The Rust
+reader uses ZMTP 3.0 NULL and rejects oversized messages before reserving
+payload memory. With `capabilities.native_control_v1`, the current profile
+binds a separate TCP 5560 connection. This requires LAN and LAN control
+enabled on Kiosk. No new tool, permission or control grant is implied.
+The owner thread on Kiosk still checks each operation. Time spent waiting
+for its reply is measured on the desktop.
+
+A fresh observation after handshake is required. A 750 ms sample gap, lost
+command connection or expired receipt retires the session. Reconnect uses
+a new epoch and fresh feedback, with a retry delay from 200 ms to 3 s.
+A changed identity requires manual reconnection. Commands are never
+replayed. A legacy protocol 3 host or a custom port can use the Python
+worker at connection time. A failed native command cannot change transports.
 
 ## Native camera stream
 
@@ -66,10 +84,21 @@ A dash requests no JPEGs. Studio renews every 750 ms, and a read after idle
 wakes the sender immediately. Hidden tiles stop renewing individual rates.
 The host acknowledges each nonce with an empty batch. On handoff it sets
 `telemetry.native_camera_active` on the ordinary observation channel.
-Camera bytes now go to Rust alone. Python continues handling connector
-lifecycle, control, non-image observations and compatibility with older
-hosts. A disconnected or expired stream returns to protocol 3. A changed
+Camera bytes now go to Rust alone. The control and observation
+channels stay on their negotiated transport. A disconnected or expired stream returns to protocol 3. A changed
 binding, epoch, or unhealthy sensor invalidates the corresponding frames.
+
+The updated native sender omits unrequested cameras and schedules at
+least three original frames per second for a requested camera, subject
+to capture and link availability. This preserves opportunities for fresh
+photos even with a quiet preview. A newly requested feed triggers a rate
+renewal without waiting for the other feeds to pause.
+
+If a 1.2-second native read times out and no healthy requested camera has
+a recent image, Studio retires that camera connection. It waits for the
+host to confirm the return to ordinary observations before using fallback
+images. The native retry cooldown is five seconds. A healthy sibling keeps
+the shared connection open while the affected tile retries.
 
 Each batch starts with a four-byte big-endian header length (1 to 4096),
 then UTF-8 JSON and the JPEG bytes in listed order. The header carries
@@ -88,6 +117,31 @@ The desktop retains only the latest sample plus a fresh original per
 camera. Capture IDs and image IDs are separate so repeated bytes can
 refresh an observation without another image decode.
 
+### Optional H.264 preview
+
+On port 5559 a Kiosk configured for hardware encoding returns `h264: true`
+in its camera acknowledgements. The first request always uses the JPEG
+protocol. Only after that acknowledgement and a successful WebCodecs
+capability check may Studio append `avc=N` before the nonce, for example
+
+    device:boot:revision preview front_left:12,wrist_left:3 avc=0 7
+
+N is the zero-based camera index in front left, front bottom, front right,
+wrist left, wrist right order. Studio chooses one eligible feed with the
+highest requested rate, at least 8 FPS. Removing the suffix revokes the
+request. A Kiosk without the optional encoder and clients without the
+decoder use ordinary JPEGs.
+
+The selected feed keeps three original JPEG slots per second. Only
+supplemental preview slots can carry H.264. Every encoded entry has
+`preview: true`, the original capture time and a `previousMs` field.
+Zero marks a self-contained Annex B IDR with SPS and PPS. Otherwise
+`previousMs` names the preceding coded capture, even if a JPEG came
+between. Units are limited to 256 KiB. Studio skips broken prediction
+chains until the next IDR. It requests JPEGs if decoding stalls or fails.
+The desktop IPC representation uses decimal strings for both capture IDs
+and previous references. Snapshots and external tools never receive video.
+
 ### Test the native path
 
 Compile the Kiosk fixture in its robot directory with
@@ -98,10 +152,55 @@ Compile the Kiosk fixture in its robot directory with
 cargo test --locked --manifest-path src-tauri/Cargo.toml --bin VulcanStudio kiosk_native_camera_loopback -- --ignored --nocapture
 ```
 
+For an optional codec integration test, build the debug Kiosk fixture
+with FFmpeg on PATH, set `KIOSK_AVC_FIXTURE=1` for the same Studio command
+and use an FFmpeg build with libx264. This substitutes a synthetic
+software encoder on the test host. Run `bun run test:camera-renderer`
+to exercise browser decoding, missing references and IDR recovery when
+the browser supports H.264 encoding and decoding.
+
 This opt-in test uses a random loopback port, five synthetic sources and
 the Rust camera client. The reported capture-to-reply time excludes
 hardware capture, Wi-Fi and rendering. Use Camera performance for the
 live desktop measurement.
+
+To measure command acknowledgments during camera playback, also compile
+the Kiosk control fixture with
+`cargo test --locked --test native_control --no-run`. Set `KIOSK_CONTROL_FIXTURE` to its executable and
+`KIOSK_CONTROL_LOAD=1`. Keep the camera fixture environment above.
+Run both simulated clients concurrently from Studio.
+
+```sh
+cargo test --locked --manifest-path src-tauri/Cargo.toml --bin VulcanStudio -- --ignored --nocapture --test-threads=2 kiosk_native_camera_loopback kiosk_native_control_loopback
+```
+
+The 120 alternating drive and release samples measure socket write through
+receipt, with separate mock Kiosk processes on the same computer. The
+measurement excludes user input, rendering, real motor work and LAN delays.
+The tests report quantiles without enforcing a machine-specific speed target.
+
+One Windows debug build produced the following loopback measurements.
+All 360 requests received acknowledgment. Each row is a single run.
+
+| Simulated workload | Command p50 (ms) | Command p95 (ms) | Command p99 (ms) | Priority feed capture to Rust reply p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Control only | 0.369 | 0.463 | 0.483 | n/a |
+| Five JPEG feeds | 0.390 | 0.516 | 0.553 | 1.3 |
+| Five feeds with H.264 on one and a separate protocol 3 fixture | 0.316 | 0.440 | 0.455 | 9.7 |
+
+The last run used libx264 in software for 26 of the 36 priority frames.
+The other ten were JPEGs. These are small local samples with different
+workloads. They do not establish a codec advantage or a production latency
+target. Before enabling a hardware encoder, compare bandwidth, CPU, frame
+age, command latency and recovery on the intended Kiosk and network.
+
+To test the Rust observation reader against libzmq and the protocol 3 Python
+bindings, set `SOURCCEY_ROBOT_PYTHON` to an interpreter with pyzmq and
+protobuf and run the following. This fixture listens only on loopback.
+
+```sh
+cargo test --locked --manifest-path src-tauri/Cargo.toml --bin VulcanStudio real_protocol_three_with_native_receipts -- --ignored --nocapture
+```
 
 ## Legacy LAN preview rates
 

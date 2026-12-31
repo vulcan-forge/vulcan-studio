@@ -96,27 +96,29 @@ manual input. To clear the displayed log history, open **Robot logs** and select
 load it. Closing the history or leaving Status stops those requests. The live
 connection continues monitoring robot state for driving and safety.
 
-Connecting a robot verifies both its advertised command and observation sockets.
-A small embedded Python worker speaks the Sourccey wire protocol directly; it uses
-only pyzmq and protobuf.
-The first connection can prepare this transport environment with bundled uv and
-Python 3.12. `SOURCCEY_ROBOT_PYTHON` can select an existing compatible Python for
-development. The worker/protocol source lives in `scripts/robot_bridge`. See
-[robot control](robot-control.md) for ownership, hold/release and channel behavior.
+Current LAN-enabled Kiosks can stream observations, video and acknowledged
+control directly to Studio in Rust. Discovery and native connections do not
+require a Python environment. Older protocol 3 hosts, custom ports and hosts
+without native control use the compatibility worker in `scripts/robot_bridge`.
+On the first such connection Studio can prepare pyzmq and protobuf with
+bundled uv and Python 3.12. Developers can set `SOURCCEY_ROBOT_PYTHON` to an
+existing interpreter. See [robot control](robot-control.md) for ownership,
+hold/release and channel behavior.
 
 Hold-to-drive base/lift controls and arm-joint steps require fresh observations and advertised
-host support for protocol 1, command expiry, and stop. Commands are bounded; a sent
-command is not evidence that physical movement completed. If controls are disabled,
+host support for protocol 3, command expiry, and stop. Each command has a deadline.
+An acknowledgment confirms acceptance. Verify movement with feedback. If controls are disabled,
 select **Enable**. Hold a direction to move. Releasing the button or losing
 focus stops the movement. Stop disarms actions, requiring explicit re-enabling on the robot. Control
-owned by another source remains view-only. Legacy protocol 0 remains
-observable. A Stop action remains available when observations go stale.
+owned by another source remains view-only. Stop remains available in the
+interface when observations go stale. Check the result because delivery
+requires a working command connection.
 
 ### Camera performance
 
 In **Controls**, use the pin on a camera tile to give that view more frames.
-Pin it again to share the budget equally. With five visible feeds the pinned
-camera targets 12 FPS and the other four target 3 FPS each. Actual rates
+Pin it again to return to automatic allocation. With five active views the
+pinned camera targets 12 FPS and the other four start at 3 FPS each. Actual rates
 depend on scene changes, the connection and how fast Studio decodes each frame.
 Sourccey Kiosk with the updated Universal Robot Connector can also reduce
 Wi-Fi traffic and lower preview resolution during congestion. Photos still
@@ -126,11 +128,29 @@ On supported Kiosks, Studio waits for a new camera sample and requests the
 next one after finishing the current image. Hidden tiles stop requesting
 frames. Older hosts and browser previews keep their existing timed updates.
 
-On compatible WebViews, the native feed uses WebCodecs to decode JPEGs and
-a shared WebGL 2 surface to present them. JPEG decoding may still run on the
-CPU. Studio uses the standard image viewer when acceleration is unavailable
-or the graphics context is lost. Pausing the last feed releases the shared
-graphics resources.
+With multiple visible feeds, Studio compares small 16 × 12 samples of the
+decoded images locally, at most once every 450 ms per unpinned view. Two
+seconds of little change reduces that view’s target to 2 FPS. Other active
+views can use the freed capacity. A detected change returns the view to
+normal allocation. Pin a camera when small or brief movements matter.
+This heuristic can miss subtle motion. It never controls robot actions.
+
+On compatible WebViews, live binary previews from both older and newer
+Kiosks use WebCodecs and a shared WebGL 2 surface. The platform may decode
+JPEGs on the CPU. Studio can use bitmap decoding or the standard image
+viewer on failure. Pausing the last feed releases the shared GPU resources.
+
+With a compatible Kiosk configured for H.264 and a compatible desktop,
+Studio can use hardware-preferred video decoding for one high-rate
+camera. Pin a view to prioritize it. Camera performance shows
+**WebGL · H.264** on coded frames. Full-size JPEGs continue between
+coded frames for snapshots and fallback. The renderer name identifies
+the API in use, not the physical decoder.
+
+A tile marks its last image stale after 1.2 seconds without a successful
+update. Failed live reads retry with increasing delays of about 250 ms
+to 4 seconds. Recovery only concerns the camera stream. Robot controls,
+approvals and ownership are unchanged.
 
 Open **Controls → Camera performance** while a live preview is visible.
 The panel samples once per second and keeps the last five intervals.
@@ -139,6 +159,10 @@ Opening it adds no camera requests. The counters stay local and hold no images.
 
 | Metric | What it measures |
 | --- | --- |
+| Camera | Live includes repeated observations. Stalled means the last observation is at least 1.2 seconds old. Retrying follows a skipped or failed read. |
+| Target FPS | Requested preview rate and current priority. Quiet views give up bandwidth. |
+| Renderer | WebGL with WebCodecs or bitmap decoding, or the standard image viewer. |
+| Recoveries | Successful updates after one or more skips or errors since monitoring this visible tile began. |
 | FPS | New images displayed per second. A stationary feed can show 0 FPS while continuing to report fresh observations. |
 | KiB/s | Preview image payload received by the UI, excluding metadata. This measures the local preview transfer. The robot may send more data over Wi-Fi. |
 | P95 latency | Estimated time from Kiosk capture to the first paint opportunity after Studio decodes the image. 95% of sampled new frames were at or below this time. The ± value is the largest clock alignment uncertainty in the window. A dash means no timed images were available. |

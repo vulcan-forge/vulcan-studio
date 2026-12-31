@@ -60,15 +60,99 @@ function createSurface() {
 let shared: ReturnType<typeof createSurface>;
 let unavailable = false;
 
+// Video is negotiated only after a working WebGL JPEG and an affirmative
+// platform capability check. Annex B keeps the SPS and PPS with each IDR.
+const avcConfig: VideoDecoderConfig = {
+  codec: "avc1.42E01F", codedWidth:320, codedHeight:240,
+  hardwareAcceleration:"prefer-hardware", optimizeForLatency:true,
+};
+let avcCheck: Promise<boolean> | undefined;
+type VideoSample = {sampleId: string; previousMs: string};
+
+// Keep one decoder for successive inter-predicted frames and no queue.
+// If a sample was superseded, wait for an IDR instead of decoding a broken
+// reference chain. Original JPEGs continue independently in between.
+function videoStream() {
+  let codec: VideoDecoder | undefined;
+  let previous: string | undefined;
+  let pending: ((frame?: VideoFrame) => void) | undefined;
+  let supported = false;
+  let probing = false;
+  let failed = false;
+  function close() {
+    supported = false;
+    previous = undefined;
+    if (codec && codec.state !== "closed") codec.close();
+    codec = undefined;
+    pending?.();
+  }
+  return {
+    close,
+    available() {
+      if (failed || typeof VideoDecoder === "undefined" || typeof EncodedVideoChunk === "undefined")
+        return false;
+      if (!supported && !probing) {
+        probing = true;
+        avcCheck ??= VideoDecoder.isConfigSupported(avcConfig)
+          .then(r => r.supported === true).catch(() => false);
+        void avcCheck.then(ok => {supported = ok; failed = !ok; probing = false;});
+      }
+      return supported;
+    },
+    async decode(bytes: Uint8Array<ArrayBuffer>, sample: VideoSample) {
+      const key = sample.previousMs === "0";
+      if (!key && sample.previousMs !== previous) return;
+      try {
+        if (!codec || codec.state === "closed") {
+          if (!key) return;
+          const active = new VideoDecoder({
+            output(frame) {
+              if (codec === active && pending) pending(frame);
+              else frame.close();
+            },
+            error() { if (codec === active) { failed = true; close(); } },
+          });
+          codec = active;
+          active.configure(avcConfig);
+        }
+        const chunk = new EncodedVideoChunk({type:key ? "key" : "delta",
+          timestamp:Number(sample.sampleId)*1000, data:bytes});
+        const active = codec;
+        const frame = await new Promise<VideoFrame | undefined>((resolve, reject) => {
+          const timer = setTimeout(() => pending?.(), 180);
+          pending = image => { clearTimeout(timer); pending = undefined; resolve(image); };
+          try { active.decode(chunk); }
+          catch (error) { clearTimeout(timer); pending = undefined; reject(error); }
+        });
+        if (!frame || frame.displayWidth !== 320 || frame.displayHeight !== 240) {
+          frame?.close();
+          if (codec === active) failed = true;
+          close();
+          return;
+        }
+        previous = sample.sampleId;
+        return frame;
+      } catch {
+        failed = true;
+        close();
+      }
+    },
+  };
+}
+
 // A failed capability check or context loss falls back to the normal image
 // path. WebCodecs selects the platform JPEG decoder, which may run on CPU.
 export function previewRenderer(canvas: HTMLCanvasElement) {
   let destination: ImageBitmapRenderingContext | null = null;
   let surface: typeof shared;
   let decoder: ImageDecoder | undefined;
-  let disabled = false;
+  let retryAt = 0;
+  let bitmapOnly = false;
+  let path = "Image";
+  const video = videoStream();
 
   function pause() {
+    video.close();
     decoder?.close();
     decoder = undefined;
     if (surface && --surface.users === 0) {
@@ -80,8 +164,19 @@ export function previewRenderer(canvas: HTMLCanvasElement) {
 
   return {
     pause,
-    async draw(bytes: Uint8Array<ArrayBuffer>, obsolete: () => boolean): Promise<"shown" | "skipped" | "fallback"> {
-      if (disabled || unavailable) return "fallback";
+    path: () => path,
+    requestVideo(rate: number) {
+      if (rate < 8 || !surface) {
+        video.close();
+        return false;
+      }
+      return video.available();
+    },
+    async draw(bytes: Uint8Array<ArrayBuffer>, obsolete: () => boolean,
+               sample?: (frame: CanvasImageSource) => void, owned = false, coded?: VideoSample):
+               Promise<"shown" | "skipped" | "fallback" | "retry"> {
+      path = "Image";
+      if (performance.now() < retryAt || unavailable) return coded ? "retry" : "fallback";
       let frame: VideoFrame | ImageBitmap | undefined;
       try {
         destination ??= canvas.getContext("bitmaprenderer", {alpha:false});
@@ -95,28 +190,46 @@ export function previewRenderer(canvas: HTMLCanvasElement) {
           surface = shared;
           surface.users++;
         }
-        if (typeof ImageDecoder !== "undefined") {
-          decoder = new ImageDecoder({type:"image/jpeg", data:bytes, preferAnimation:false});
-          frame = (await decoder.decode()).image;
-        } else {
+        if (coded) {
+          frame = await video.decode(bytes, coded);
+          if (!frame) return !surface || obsolete() ? "skipped" : "retry";
+        } else if (!bitmapOnly && typeof ImageDecoder !== "undefined") {
+          try {
+            // Only the live IPC packet is disposable. Preserve the JPEG
+            // subview's offset and never detach a caller's borrowed buffer.
+            decoder = new ImageDecoder({type:"image/jpeg", data:bytes, preferAnimation:false,
+              transfer: owned && bytes.byteOffset === 0 ? [bytes.buffer] : undefined});
+            frame = (await decoder.decode()).image;
+          } catch {
+            if (!surface || obsolete()) return "skipped";
+            decoder?.close();
+            decoder = undefined;
+            bitmapOnly = true;
+            if (!bytes.byteLength) return "retry";
+          }
+        }
+        if (!frame) {
           frame = await createImageBitmap(new Blob([bytes], {type:"image/jpeg"}));
         }
         if (!surface || obsolete()) return "skipped";
+        sample?.(frame);
         const bitmap = surface.render(frame);
         try {
           if (obsolete()) return "skipped";
           if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
           if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
           destination.transferFromImageBitmap(bitmap);
+          path = coded ? "WebGL · H.264" : decoder ? "WebGL · WebCodecs" : "WebGL · Bitmap";
           return "shown";
         } finally {
           bitmap.close();
         }
       } catch {
         if (obsolete()) return "skipped";
-        disabled = true;
+        retryAt = performance.now() + 10000;
         pause();
-        return "fallback";
+        // A context loss after transfer cannot reuse the detached JPEG.
+        return bytes.byteLength && !coded ? "fallback" : "retry";
       } finally {
         frame?.close();
         decoder?.close();

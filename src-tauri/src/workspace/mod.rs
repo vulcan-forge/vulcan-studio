@@ -9,6 +9,8 @@ pub mod execution;
 mod registry;
 mod robot_io;
 mod native_camera;
+mod native_control;
+mod native_session;
 mod remote_start;
 mod voice_session;
 #[cfg(debug_assertions)]
@@ -345,13 +347,14 @@ pub async fn workspace_camera_frame(
     camera: String,
     if_frame_id: String,
     target_fps: Option<u8>,
+    h264: Option<bool>,
     after_sample: Option<String>,
     min_interval_ms: Option<u16>,
 ) -> Result<tauri::ipc::Response, String> {
     let robot = registry::preview_robot(&state.robot_token, &robot_id)?;
     let args = json!({"robot_id":robot_id,"camera":camera,"if_frame_id":if_frame_id});
     let after = after_sample.map(|s| s.parse::<u64>().map_err(|_| "Invalid camera sample.")).transpose()?;
-    let packet = execution::binary_preview(&robot, &args, target_fps, after, min_interval_ms.unwrap_or_default().min(500)).await?;
+    let packet = execution::binary_preview(&robot, &args, target_fps, after, min_interval_ms.unwrap_or_default().min(500), h264 == Some(true)).await?;
     // Access may have changed while waiting for the next capture.
     if registry::preview_robot(&state.robot_token, &robot_id)?["ipAddress"] != robot["ipAddress"] {
         return Err("Camera target changed.".into());
@@ -417,6 +420,11 @@ pub async fn workspace_request(
     action: String,
     body: Option<Value>,
 ) -> Result<Value, String> {
+    if area == "robots" && action == "tool"
+        && body.as_ref().is_some_and(registry::is_desktop_control)
+    {
+        return registry::desktop_control(&state.robot_token, body.unwrap_or(Value::Null)).await;
+    }
     if area == "robots" && action == "tool"
         && body.as_ref().is_some_and(|b| b["name"] == "get_robot_camera")
     {
@@ -516,17 +524,10 @@ fn lan_rows(hosts: Vec<DiscoveredLanRobotHost>) -> Vec<Value> {
             }).collect()
 }
 
-fn prepare_transport() {
-    if let Ok(app) = execution::app() {
-        tauri::async_runtime::spawn(async move { robot_io::prepare(&app).await });
-    }
-}
-
 // The socket consumes cumulative lists. A slow reader needs only the newest
 // snapshot. No worker can update the registry after its socket goes away.
 fn start_discovery(token: String) -> LanUpdates {
     let (tx, rx) = tokio::sync::watch::channel(None);
-    prepare_transport();
     tokio::spawn(async move {
         let partial = tx.clone();
         let local = async {
@@ -544,7 +545,6 @@ fn start_discovery(token: String) -> LanUpdates {
 }
 
 async fn scan_lan(token: &str) -> Result<(), String> {
-    prepare_transport();
     let result = LanRobotDiscoveryService::discover_lan_robots().await;
     let rows = result.as_ref().map(|scan| lan_rows(scan.hosts.clone())).unwrap_or_default();
     registry::update_desktop_lan(token, rows);

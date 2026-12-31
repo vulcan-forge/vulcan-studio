@@ -156,6 +156,7 @@ struct State {
 struct Feed {
     healthy: bool,
     demand: Option<(u8, Instant)>,
+    h264: bool,
     latest: Option<Frame>,
     original: Option<Frame>,
     spare: Option<Arc<Vec<u8>>>,
@@ -170,6 +171,7 @@ struct Frame {
     captured: Instant,
     error_ms: f64,
     jpeg: Arc<Vec<u8>>,
+    previous_ms: Option<u64>,
     id: uuid::Uuid,
 }
 
@@ -191,6 +193,22 @@ impl Feed {
 }
 
 impl State {
+    fn delivery_stalled(&self) -> bool {
+        let now = Instant::now();
+        let mut requested = false;
+        for f in &self.feeds {
+            if f.healthy && f.demand.is_some_and(|(_, until)| until > now) {
+                requested = true;
+                if f.latest.as_ref().is_some_and(|frame| {
+                    now.saturating_duration_since(frame.captured) < Duration::from_millis(500)
+                }) {
+                    return false;
+                }
+            }
+        }
+        requested
+    }
+
     fn live(&self) -> bool {
         !self.closed && self.until > Instant::now()
     }
@@ -222,6 +240,7 @@ impl Link {
                 feeds: std::array::from_fn(|_| Feed {
                     healthy: false,
                     demand: None,
+                    h264: false,
                     latest: None,
                     original: None,
                     spare: None,
@@ -251,44 +270,66 @@ impl Link {
         state.stop();
     }
 
+    #[cfg(test)]
     fn rates(&self) -> Option<String> {
+        self.subscription(false).map(|(rates, _)| rates)
+    }
+
+    fn subscription(&self, supported: bool) -> Option<(String, Option<usize>)> {
         let mut state = self.state.lock().unwrap();
         if !state.live() {
             return None;
         }
         let now = Instant::now();
-        let rates: Vec<_> = state
-            .feeds
-            .iter()
-            .enumerate()
-            .filter_map(|(i, f)| {
-                let (rate, until) = f.demand?;
-                (f.healthy && now < until).then(|| format!("{}:{rate}", NAMES[i]))
-            })
-            .collect();
-        Some(if rates.is_empty() {
-            // No one is viewing. Release image buffers as the Kiosk pauses.
-            for feed in &mut state.feeds {
+        use std::fmt::Write;
+        let mut video = None;
+        let mut highest = 7;
+        let mut rates = String::with_capacity(96);
+        for (i, feed) in state.feeds.iter_mut().enumerate() {
+            if let Some((rate, _)) = feed
+                .demand
+                .filter(|(_, until)| feed.healthy && now < *until)
+            {
+                if supported && feed.h264 && rate > highest {
+                    highest = rate;
+                    video = Some(i);
+                }
+                if !rates.is_empty() {
+                    rates.push(',');
+                }
+                write!(rates, "{}:{rate}", NAMES[i]).unwrap();
+            } else {
+                feed.demand = None;
                 feed.clear_images();
             }
-            "-".into()
-        } else {
-            rates.join(",")
-        })
+        }
+        if rates.is_empty() {
+            rates.push('-');
+        }
+        Some((rates, video))
     }
 
     // Take the spare under the state lock. Socket reads and any growth
     // happen outside it, so a partial packet never blocks another viewer.
     fn receive_buffer(&self, index: usize, bytes: usize) -> Arc<Vec<u8>> {
         let spare = self.state.lock().unwrap().feeds[index].spare.take();
-        if let Some(buf) = spare {
-            if (bytes..=bytes.max(16 * 1024) * 4).contains(&buf.capacity()) {
+        if let Some(mut buf) = spare {
+            if bytes <= MAX_SPARE && buf.capacity() <= bytes.max(16 * 1024) * 4 {
+                if buf.capacity() < bytes {
+                    // Allow compressed size to fluctuate without replacing
+                    // the Arc on each new high-water mark.
+                    let target = (bytes + bytes / 4).next_multiple_of(4096).min(MAX_SPARE);
+                    let data = Arc::get_mut(&mut buf).expect("exclusive JPEG spare");
+                    data.clear();
+                    data.reserve_exact(target);
+                }
                 return buf;
             }
         }
         Arc::new(Vec::with_capacity(bytes.next_multiple_of(4096)))
     }
 
+    #[cfg(test)]
     fn publish(
         &self,
         index: usize,
@@ -298,6 +339,28 @@ impl Link {
         preview: bool,
         jpeg: impl Into<Arc<Vec<u8>>>,
     ) {
+        self.publish_image(
+            index,
+            sample,
+            captured,
+            error_ms,
+            preview,
+            None,
+            jpeg.into(),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn publish_image(
+        &self,
+        index: usize,
+        sample: u64,
+        captured: Instant,
+        error_ms: f64,
+        preview: bool,
+        previous_ms: Option<u64>,
+        jpeg: Arc<Vec<u8>>,
+    ) {
         let mut state = self.state.lock().unwrap();
         if !state.live() {
             return;
@@ -306,13 +369,20 @@ impl Link {
         if !f.healthy {
             return;
         }
-        let jpeg = jpeg.into();
+        // A coded frame is never eligible for a photo, tool call or
+        // image-only grant. A decoder reset can revoke it mid-flight.
+        if previous_ms.is_some() && (!preview || !f.h264) {
+            return;
+        }
         let previous = if preview { &f.latest } else { &f.original };
         if previous.as_ref().is_some_and(|v| v.sample >= sample) {
             f.recycle(jpeg);
             return;
         }
-        let (id, jpeg) = if let Some(same) = previous.as_ref().filter(|v| v.jpeg == jpeg) {
+        let (id, jpeg) = if let Some(same) = previous
+            .as_ref()
+            .filter(|v| previous_ms.is_none() && v.previous_ms.is_none() && v.jpeg == jpeg)
+        {
             let same = (same.id, same.jpeg.clone());
             f.recycle(jpeg);
             same
@@ -324,6 +394,7 @@ impl Link {
             captured,
             error_ms,
             jpeg,
+            previous_ms,
             id,
         };
         let former = if !preview {
@@ -372,19 +443,22 @@ impl Link {
                     Ok(None)
                 };
             }
-            let idle = !state
-                .feeds
-                .iter()
-                .any(|f| f.healthy && f.demand.is_some_and(|(_, until)| until > begin));
-            let demand = &mut state.feeds[index].demand;
+            let feed = &mut state.feeds[index];
+            let video = binary && args["h264"] == true;
+            let changed_codec = binary && feed.h264 != video;
+            if binary || feed.demand.is_none_or(|(_, until)| until <= begin) {
+                feed.h264 = video;
+            }
+            let demand = &mut feed.demand;
+            let waking = demand.is_none_or(|(_, until)| until <= begin);
             // A still or approved snapshot also needs an original on wake.
-            if binary || demand.is_none_or(|(_, until)| until <= begin) {
+            if binary || waking {
                 let rate = args["targetFps"].as_u64().unwrap_or(5).clamp(1, 15) as u8;
                 *demand = Some((rate, begin + Duration::from_millis(1500)));
             }
             if state.task.is_none() {
                 self.start(&mut state);
-            } else if idle {
+            } else if waking || changed_codec {
                 self.wake.notify_one();
             }
             state.feeds[index].signal.subscribe()
@@ -413,7 +487,10 @@ impl Link {
                 if !f.healthy {
                     return Err(STALE.into());
                 }
-                let current = if binary { &f.latest } else { &f.original };
+                let use_latest = binary
+                    && (args["h264"] == true
+                        || f.latest.as_ref().is_none_or(|v| v.previous_ms.is_none()));
+                let current = if use_latest { &f.latest } else { &f.original };
                 current
                     .as_ref()
                     .filter(|frame| {
@@ -443,13 +520,20 @@ impl Link {
                 .await
                 .is_err()
             {
+                // The peer can acknowledge renewals while JPEG delivery
+                // has stopped. Never reset a healthy sibling for one stall.
+                let mut state = self.state.lock().unwrap();
+                if state.live() && state.task.is_some() && state.delivery_stalled() {
+                    state.retry = Instant::now() + Duration::from_secs(5);
+                    state.stop();
+                }
                 return Err(STALE.into());
             }
         }
     }
 }
 
-// Write the preview header directly into the owned Tauri response. Keep
+// Write the preview metadata directly into the owned Tauri response. Keep
 // sample IDs as decimal strings so JavaScript never rounds a u64.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -463,6 +547,8 @@ struct PreviewHeader<'a> {
     event_driven: bool,
     #[serde(serialize_with = "sample_text")]
     sample_id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_ms: Option<String>,
     clock_error_ms: f64,
     wait_ms: f64,
 }
@@ -486,14 +572,18 @@ impl Frame {
                 unchanged: unchanged.then_some(true),
                 event_driven: true,
                 sample_id: self.sample,
+                previous_ms: self.previous_ms.map(|v| v.to_string()),
                 clock_error_ms: self.error_ms,
                 wait_ms: wait.as_secs_f64() * 1000.,
             };
             let mut body = Vec::with_capacity(384 + if unchanged { 0 } else { self.jpeg.len() });
-            serde_json::to_writer(&mut body, &data).expect("camera metadata");
-            body.push(b'\n');
             if !unchanged {
                 body.extend_from_slice(&self.jpeg);
+                body.push(b'\n');
+            }
+            serde_json::to_writer(&mut body, &data).expect("camera metadata");
+            if unchanged {
+                body.push(b'\n');
             }
             Payload::Preview(body)
         } else {

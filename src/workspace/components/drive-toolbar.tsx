@@ -55,7 +55,7 @@ const shortcuts: Record<string, string> = {
 };
 
 export function useDriveKeyboard(panel: React.RefObject<HTMLElement | null>, enabled: boolean,
-  drive: (key:string, pressed:boolean)=>void) {
+  drive: (key:string, pressed:boolean, event?:Event)=>void) {
   useEffect(() => {
     if (!enabled) return;
     const inside = (target: EventTarget | null) => target instanceof HTMLElement &&
@@ -65,9 +65,9 @@ export function useDriveKeyboard(panel: React.RefObject<HTMLElement | null>, ena
     // Only accept that fallback if the last interaction was inside the drive panel.
     let scoped = inside(document.activeElement);
     let active = "";
-    const cancel = () => {
+    const cancel = (event?: Event) => {
       active = "";
-      drive("", false);
+      drive("", false, event);
     };
     const track = (event: Event) => {
       scoped = inside(event.target);
@@ -79,7 +79,7 @@ export function useDriveKeyboard(panel: React.RefObject<HTMLElement | null>, ena
         event.preventDefault();
         return;
       }
-      if (!scoped || (active && event.type === "pointerdown")) cancel();
+      if (!scoped || (active && event.type === "pointerdown")) cancel(event);
     };
     const keyId = (event: KeyboardEvent) => event.code || event.key.toLowerCase();
     const down = (event: KeyboardEvent) => {
@@ -91,12 +91,12 @@ export function useDriveKeyboard(panel: React.RefObject<HTMLElement | null>, ena
         (/^[wasdzxqe]$/i.test(event.key) ? event.key.toLowerCase() : undefined);
       if (!key) return;
       event.preventDefault();
-      if (active && active !== keyId(event)) cancel();
+      if (active && active !== keyId(event)) cancel(event);
       active = keyId(event);
-      drive(key, true);
+      drive(key, true, event);
     };
     const up = (event: KeyboardEvent) => {
-      if (active && active === keyId(event)) cancel();
+      if (active && active === keyId(event)) cancel(event);
     };
     const hidden = () => { if (document.hidden) cancel(); };
     document.addEventListener("focusin", track, true);

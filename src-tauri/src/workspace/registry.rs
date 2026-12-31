@@ -534,15 +534,34 @@ pub(super) fn preview_robot(token: &str, id: &str) -> std::result::Result<Value,
     robot_for_access(&a, id).map_err(|_| "Robot not found in this workspace.".into())
 }
 
-// Desktop previews use the same authenticated handler without serializing
-// a potentially megabyte-sized reply into a loopback HTTP response.
+// Native preview and control calls share the HTTP registry's authenticated
+// dispatch and body limit, without a loopback socket or response reparse.
 const TOOL_BODY_LIMIT: usize = 65536;
 
+pub(super) fn is_desktop_control(body: &Value) -> bool {
+    matches!(
+        body["name"].as_str(),
+        Some("drive_robot" | "release_robot" | "step_robot_joint" | "stop_robot")
+    )
+}
+
+pub(super) async fn desktop_control(token: &str, body: Value) -> std::result::Result<Value, String> {
+    if !is_desktop_control(&body) || !native_owner(token) {
+        return Err("A native desktop owner and a valid control operation are required.".into());
+    }
+    desktop_tool(token, body).await
+}
+
 pub(super) async fn camera_preview(token: &str, body: Value) -> std::result::Result<Value, String> {
-    if body["name"] != "get_robot_camera"
-        || serde_json::to_vec(&body).map_err(|e| e.to_string())?.len() > TOOL_BODY_LIMIT
-    {
+    if body["name"] != "get_robot_camera" {
         return Err("Invalid camera request.".into());
+    }
+    desktop_tool(token, body).await
+}
+
+async fn desktop_tool(token: &str, body: Value) -> std::result::Result<Value, String> {
+    if serde_json::to_vec(&body).map_err(|e| e.to_string())?.len() > TOOL_BODY_LIMIT {
+        return Err("Desktop tool request too large.".into());
     }
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -1307,6 +1326,30 @@ mod tests {
         let remote=studio_session(&root,None,&ctx).unwrap();
         assert!(run_tool(&access(&remote.token).unwrap(),"speak_text",&say).await.is_err());
     }
+    #[tokio::test]
+    async fn direct_control_keeps_owner_scope_body_limit_and_workspace_target() {
+        let root = new_workspace().await.unwrap().0["token"].as_str().unwrap().to_owned();
+        let request = json!({"name":"drive_robot","arguments":{"robot_id":"drive-test","direction":"forward"}});
+        assert!(desktop_control(&root, request.clone()).await.is_err());
+        trust_native_owner(&root);
+        for name in ["drive_robot", "step_robot_joint", "release_robot", "stop_robot"] {
+            assert!(is_desktop_control(&json!({"name":name})));
+        }
+        for name in ["get_robot_camera", "connect_robot", "workspace_request"] {
+            assert!(desktop_control(&root, json!({"name":name})).await.is_err());
+        }
+        let lease = client_session(&root, Some("drive-test")).unwrap();
+        assert!(desktop_control(&lease.token, request.clone()).await.is_err());
+        let mut large = request.clone();
+        large["arguments"]["controller_id"] = Value::String("x".repeat(TOOL_BODY_LIMIT));
+        assert!(desktop_control(&root, large).await.is_err());
+        let other = new_workspace().await.unwrap().0["token"].as_str().unwrap().to_owned();
+        update_desktop_lan(&other, vec![json!({"id":"drive-test","bridgeId":"desktop-lan","ipAddress":"192.168.1.20"})]);
+        let response = desktop_control(&root, request).await.unwrap();
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["data"]["error"], "Robot not found in this workspace.");
+    }
+
     #[tokio::test]
     async fn desktop_preview_preserves_camera_scope_and_request_limits() {
         let root = new_workspace().await.unwrap().0["token"].as_str().unwrap().to_owned();

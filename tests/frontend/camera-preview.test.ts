@@ -1,5 +1,5 @@
 import {expect, test} from "bun:test";
-import {currentPreview, parsePreview, previewLoadMs, previewPacer, readPreview} from "../../src/workspace/lib/camera-preview";
+import {currentPreview, parsePreview, previewLoadMs, previewPacer, readPreview, sceneActivity} from "../../src/workspace/lib/camera-preview";
 
 const frameId = "b".repeat(32);
 const jpeg = [255,216,0,10,13,255,217];
@@ -22,6 +22,68 @@ test("binary frames preserve all bytes and conditional replies require the displ
   expect(()=>parsePreview(packet(jpeg),"wrist")).toThrow();
   expect(()=>parsePreview(packet(jpeg.slice(0,-1)),"front")).toThrow();
   expect(()=>parsePreview(new ArrayBuffer(3000),"front")).toThrow();
+});
+
+test("JPEG-first desktop packets preserve an offset-zero transferable subview", () => {
+  const metadata = new TextEncoder().encode("\n"+JSON.stringify({camera:"front",frameId,observedAt:12}));
+  const image = new Uint8Array([...jpeg, ...metadata]);
+  const parsed = parsePreview(image.buffer,"front");
+  expect(parsed.jpeg?.byteOffset).toBe(0);
+  expect(parsed.jpeg?.buffer).toBe(image.buffer);
+  expect(parsed.jpeg).toEqual(new Uint8Array(jpeg));
+  expect(()=>parsePreview(image.buffer,"wrist")).toThrow();
+  expect(()=>parsePreview(new Uint8Array([...jpeg, ...metadata, ...Array(2100).fill(32)]).buffer,"front")).toThrow();
+  image[3] = 99;
+  image[jpeg.length-1] = 1;
+  expect(()=>parsePreview(image.buffer,"front")).toThrow();
+});
+
+test("scene sampling ignores small noise and responds to cumulative movement", () => {
+  const scene = sceneActivity();
+  const pixels = (intensity:number)=>new Uint8ClampedArray(16*12*4).fill(intensity);
+  expect(scene.quiet(pixels(5),0)).toBe(false);
+  expect(scene.quiet(pixels(11),1000)).toBe(false);
+  const noise = pixels(15);
+  noise.fill(250,0,16);
+  expect(scene.quiet(noise,2000)).toBe(true);
+  expect(scene.quiet(pixels(30),2500)).toBe(false);
+  expect(scene.quiet(undefined,4500)).toBe(true);
+  scene.reset();
+  expect(scene.quiet(undefined,4600)).toBe(false);
+});
+
+test("quiet tiles release their share to active cameras while preserving priority", () => {
+  const feeds=Array.from({length:5}, previewPacer);
+  const targets=()=>feeds.map(f=>f.targetFps());
+  const saved=Object.getOwnPropertyDescriptor(globalThis,"document");
+  let now=0, intensity=0;
+  const clock=Object.getOwnPropertyDescriptor(performance,"now");
+  const context={drawImage(){},getImageData:()=>({data:new Uint8ClampedArray(16*12*4).fill(intensity)})};
+  try {
+    Object.defineProperty(globalThis,"document",{value:{createElement:()=>({getContext:()=>context})},configurable:true});
+    Object.defineProperty(performance,"now",{value:()=>now,configurable:true});
+    for (const f of feeds) f.visible(true);
+    const source={} as CanvasImageSource;
+    for (const f of feeds.slice(1)) f.sample(source);
+    now=2100;
+    for (const f of feeds.slice(1)) f.sample(source);
+    expect(targets()).toEqual([15,2,2,2,2]);
+    feeds[1]!.prioritize(true);
+    expect(targets()).toEqual([6,12,2,2,2]);
+    intensity=90;
+    now+=500;
+    feeds[2]!.sample(source);
+    expect(targets()).toEqual([4,12,4,2,2]);
+    feeds[3]!.visible(false);
+    feeds[3]!.visible(true);
+    expect(feeds[3]!.activity()).toBe("Normal");
+  } finally {
+    for(const f of feeds) f.visible(false);
+    if(saved) Object.defineProperty(globalThis,"document",saved);
+    else Reflect.deleteProperty(globalThis,"document");
+    if(clock) Object.defineProperty(performance,"now",clock);
+    else Reflect.deleteProperty(performance,"now");
+  }
 });
 
 test("native capture sequences advance even for repeated JPEG bytes", () => {
@@ -146,4 +208,21 @@ test("presentation skips expired and regressing frames even after successful dec
   expect(currentPreview(1,0,1500)).toBe(false);
   expect(currentPreview(1,1.1,1200)).toBe(false);
   expect(currentPreview(NaN,0,1000)).toBe(false);
+});
+
+test("coded previews require a native sample and a strictly earlier reference", () => {
+  const avc = [0,0,0,1,0x65,10,255];
+  const coded = (extra={}) => new Uint8Array([...avc,...new TextEncoder().encode("\n"+JSON.stringify({
+    camera:"front", frameId, observedAt:45, eventDriven:true, sampleId:"80", waitMs:10,
+    previousMs:"0", ...extra,
+  }))]).buffer;
+  const key = parsePreview(coded(),"front");
+  expect(key.video?.bytes).toEqual(new Uint8Array(avc));
+  expect(key.jpeg).toBeUndefined();
+  expect(parsePreview(coded({previousMs:"79"}),"front").video?.previousMs).toBe("79");
+  for (const extra of [{previousMs:"80"},{previousMs:"82"},{previousMs:null},{previousMs:""},
+      {eventDriven:false},{unchanged:true}])
+    expect(()=>parsePreview(coded(extra),"front")).toThrow();
+  expect(()=>parsePreview(coded(),"wrist")).toThrow();
+  expect(()=>parsePreview(packet(jpeg,false,{previousMs:"0"}),"front")).toThrow();
 });

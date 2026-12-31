@@ -1,4 +1,4 @@
-//! A lightweight transport worker for the Universal Robot Connector.
+//! Native Universal Robot Connector sessions and the compatibility worker.
 use super::native_camera::Hub;
 use crate::services::setup::local_setup_service::LocalSetupService;
 use serde_json::{json, Value};
@@ -70,16 +70,21 @@ async fn read_reply(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<(String,
     if !(4..=1_048_576).contains(&size) || response["ok"] != true {
         return None;
     }
-    // The webview reads one metadata line followed by the original JPEG.
+    // WebCodecs can take ownership directly when the JPEG starts at zero.
     let mut packet = Vec::with_capacity(size + line.len());
-    serde_json::to_writer(&mut packet, &response["data"]).ok()?;
-    packet.push(b'\n');
-    let offset = packet.len();
-    packet.resize(offset + size, 0);
-    reader.read_exact(&mut packet[offset..]).await.ok()?;
-    if !packet[offset..].starts_with(&[0xff, 0xd8]) || !packet.ends_with(&[0xff, 0xd9]) {
+    // Append into spare capacity without zeroing every JPEG byte. Never
+    // read ahead into another worker reply, even if already buffered.
+    let mut body = reader.take(size as u64);
+    while packet.len() < size {
+        if body.read_buf(&mut packet).await.ok()? == 0 {
+            return None;
+        }
+    }
+    if !packet.starts_with(&[0xff, 0xd8]) || !packet.ends_with(&[0xff, 0xd9]) {
         return None;
     }
+    packet.push(b'\n');
+    serde_json::to_writer(&mut packet, &response["data"]).ok()?;
     Some((id, Ok(Payload::Preview(packet))))
 }
 
@@ -198,14 +203,6 @@ async fn spawn(app: &AppHandle) -> Result<Worker, String> {
     })
 }
 
-pub(super) async fn prepare(app: &AppHandle) {
-    let mut guard = worker().lock().await;
-    if guard.is_none() {
-        // A failed warmup leaves the normal connect path available for retry.
-        *guard = spawn(app).await.ok();
-    }
-}
-
 pub async fn request(app: &AppHandle, op: &str, args: Value) -> Result<Value, String> {
     match exchange(app, op, args).await? {
         Payload::Json(data) => Ok(data),
@@ -226,7 +223,117 @@ pub(super) async fn preview(app: &AppHandle, mut args: Value) -> Result<Vec<u8>,
     }
 }
 
-async fn exchange(app: &AppHandle, op: &str, mut args: Value) -> Result<Payload, String> {
+// The existing execution lifecycle serializes connection changes. Snapshot
+// route handles briefly and release the table before any IPC or socket wait.
+#[derive(Clone)]
+enum Route {
+    Native(Arc<super::native_session::Session>),
+    Legacy,
+}
+fn routes() -> &'static std::sync::Mutex<HashMap<std::net::Ipv4Addr, Route>> {
+    static ROUTES: OnceLock<std::sync::Mutex<HashMap<std::net::Ipv4Addr, Route>>> = OnceLock::new();
+    ROUTES.get_or_init(Default::default)
+}
+
+// None selects the existing compatibility status check. A native failure
+// is terminal for this input, even if the robot reconnects immediately.
+pub(super) fn motion_epoch(ip: &str, endpoint: &Value, part: &str) -> Option<Result<String, String>> {
+    let ip = ip.parse::<std::net::Ipv4Addr>().ok()?;
+    let route = routes().lock().unwrap().get(&ip).cloned();
+    match route {
+        Some(Route::Native(session)) => Some(session.motion_epoch(endpoint, part)),
+        _ => None,
+    }
+}
+
+async fn exchange(app: &AppHandle, op: &str, args: Value) -> Result<Payload, String> {
+    let address = args["ipAddress"]
+        .as_str()
+        .and_then(|v| v.parse::<std::net::Ipv4Addr>().ok())
+        .filter(|ip| ip.is_private());
+    if op == "status" {
+        if !args["ipAddress"].is_null() && address.is_none() {
+            return Err("Invalid robot address.".into());
+        }
+        let (sessions, legacy) = {
+            let table = routes().lock().unwrap();
+            let mut sessions = Vec::new();
+            let mut legacy = false;
+            for (_, route) in table
+                .iter()
+                .filter(|(ip, _)| address.is_none_or(|v| v == **ip))
+            {
+                match route {
+                    Route::Native(session) => sessions.push(session.clone()),
+                    Route::Legacy => legacy = true,
+                }
+            }
+            (sessions, legacy)
+        };
+        let compact = args["jointFeedback"] == true;
+        let mut connections = Vec::new();
+        if legacy {
+            if let Payload::Json(mut data) = legacy_exchange(app, op, args).await? {
+                if let Some(rows) = data["connections"].as_array_mut() {
+                    connections.append(rows)
+                }
+            }
+        }
+        connections.extend(sessions.into_iter().map(|s| s.status(compact)));
+        let mut result = json!({});
+        result["connections"] = Value::Array(connections);
+        return Ok(Payload::Json(result));
+    }
+    let ip = address.ok_or("Use a private robot LAN address.")?;
+    let route = {
+        let table = routes().lock().unwrap();
+        if matches!(op, "connect" | "restore") && table.len() >= 4 && !table.contains_key(&ip) {
+            return Err(
+                "Disconnect a robot before opening another connection (maximum four).".into(),
+            );
+        }
+        table.get(&ip).cloned()
+    };
+    if matches!(op, "connect" | "restore") {
+        if let Some(Route::Native(session)) = &route {
+            if !session.matches(&args) {
+                return Err("Robot identity changed. Disconnect and verify the device.".into());
+            }
+            let status = session.status(false);
+            if status["status"] != "connected" {
+                return Err("Kiosk unavailable. Disconnect to verify a new session.".into());
+            }
+            return Ok(Payload::Json(json!({"connection":status})));
+        }
+        if route.is_none() {
+            if let Some(session) = super::native_session::Session::connect(ip, &args).await? {
+                let status = session.status(false);
+                routes()
+                    .lock()
+                    .unwrap()
+                    .insert(ip, Route::Native(Arc::new(session)));
+                return Ok(Payload::Json(json!({"connection":status})));
+            }
+        }
+        let result = legacy_exchange(app, op, args).await?;
+        routes().lock().unwrap().insert(ip, Route::Legacy);
+        return Ok(result);
+    }
+    if op == "disconnect" {
+        routes().lock().unwrap().remove(&ip);
+        if let Some(Route::Native(session)) = route {
+            session.close();
+            return Ok(Payload::Json(
+                json!({"ipAddress":ip,"status":"disconnected","commandsEnabled":false}),
+            ));
+        }
+    } else if let Some(Route::Native(session)) = route {
+        return session.request(op, args).await;
+    }
+    legacy_exchange(app, op, args).await
+}
+
+async fn legacy_exchange(app: &AppHandle, op: &str, mut args: Value) -> Result<Payload, String> {
     let binary = op == "camera" && args["binary"] == true;
     let (input, pending, cameras) = {
         let mut guard = worker().lock().await;
@@ -307,7 +414,8 @@ mod tests {
         let mut reader = BufReader::with_capacity(3, stream.as_slice());
         let (id, Ok(Payload::Preview(packet))) = read_reply(&mut reader).await.unwrap() else { panic!() };
         assert_eq!(id, "preview");
-        assert_eq!(packet.splitn(2, |b| *b == b'\n').nth(1).unwrap(), jpeg);
+        assert_eq!(packet.rsplitn(2, |b| *b == b'\n').nth(1).unwrap(), jpeg);
+        assert_eq!(&packet[jpeg.len()..], b"\n{\"observedAt\":1}");
         let (id, Ok(Payload::Json(status))) = read_reply(&mut reader).await.unwrap() else { panic!() };
         assert_eq!(id, "status");
         assert_eq!(status["fresh"], true);

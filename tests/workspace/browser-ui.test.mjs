@@ -119,7 +119,13 @@ await page.addInitScript(({ frame,profile }) => {
         })+"\n");
         const jpeg=unchanged ? new Uint8Array() : Uint8Array.from(atob(frame),c=>c.charCodeAt(0));
         const packet=new Uint8Array(header.length+jpeg.length);
-        packet.set(header); packet.set(jpeg,header.length);
+        if (native && !unchanged) {
+          packet.set(jpeg);
+          packet[jpeg.length]=10;
+          packet.set(header.subarray(0,header.length-1),jpeg.length+1);
+        } else {
+          packet.set(header); packet.set(jpeg,header.length);
+        }
         return packet.buffer;
       }
       if (command === 'workspace_info') return { binaryPreview:true, origin: 'http://127.0.0.1:9999', endpoint: 'ws://127.0.0.1:9999/ws', socketEndpoint: 'ws://127.0.0.1:9999/ws?token=test' };
@@ -154,6 +160,11 @@ await page.addInitScript(({ frame,profile }) => {
             state.delayDrive=false;
             await new Promise(resolve=>{state.failReleased=resolve;});
             return {ok:false,data:{error:"Outdated control request ignored."}};
+          }
+          if (state.simulateReceipt && (name==="drive_robot" || name==="release_robot")) {
+            return {ok:true,data:{robotId:input.robot_id,controlReceipt:{
+              receivedMs:1700000000000,hostDispatchMs:1.25,wireRoundTripMs:5.5,
+            }}};
           }
           if(state.sim.on && name==="step_robot_joint") {
             if(state.sim.reject && input.side==="right"){
@@ -435,7 +446,7 @@ try {
   const view = async name=>robot.getByRole('navigation',{name:'Robot views'}).getByRole('button',{name,exact:true}).click();
   const setting = async name=>{await view("Settings");await robot.locator(".station-settings").getByRole("button",{name}).click();};
   await robot.getByRole("button",{name:"Disable controls",exact:true}).waitFor();
-  await robot.getByAltText('Front left robot camera').waitFor();
+  await robot.getByRole('img',{name:'Front left robot camera'}).first().waitFor();
   await view("Settings");
   await robot.locator(".studio-ssh summary").click();
   assert.equal(await robot.getByLabel("Username").inputValue(),"sourccey");
@@ -508,7 +519,7 @@ try {
   assert.equal(await robot.getByRole('button',{name:'Cameras & LiDAR'}).count(),0);
   await view("Controls");
   await robot.getByLabel('LiDAR observation').waitFor();
-  await robot.getByAltText('Front left robot camera').waitFor();
+  await robot.getByRole('img',{name:'Front left robot camera'}).first().waitFor();
   await setting("QA");
   await robot.getByRole('heading',{name:'Hardware checks'}).waitFor();
   await setting("Calibration");
@@ -588,6 +599,32 @@ try {
   await page.keyboard.up("s");
   assert(await forwardButton.isEnabled(),"a released command cannot disable current controls");
   console.log("PASS keyboard after Start, shortcuts, overlapping holds, chat focus and delayed errors");
+  const latencyPanel=robot.getByText("Control latency",{exact:true});
+  await latencyPanel.click();
+  await robot.getByText(/Waiting for a Kiosk acknowledgment/).waitFor();
+  const beforeExpired=(await manualCalls()).length;
+  await page.evaluate(()=>{
+    const expired=new KeyboardEvent("keydown",{key:"w",code:"KeyW",bubbles:true,cancelable:true});
+    Object.defineProperty(expired,"timeStamp",{value:performance.now()-500});
+    document.activeElement.dispatchEvent(expired);
+    document.activeElement.dispatchEvent(new KeyboardEvent("keyup",{key:"w",code:"KeyW",bubbles:true}));
+    window.__workspaceTest.simulateReceipt=true;
+  });
+  await robot.getByText("Drive input expired. Press again to move.",{exact:true}).waitFor();
+  assert.equal((await manualCalls()).length,beforeExpired,"a delayed event must not start a new hold");
+  await page.keyboard.down("w");
+  await page.waitForFunction(before=>window.__workspaceTest.calls
+    .filter(c=>["drive_robot","release_robot"].includes(c.args?.body?.name)).length>=before+2,beforeExpired);
+  await page.keyboard.up("w");
+  const latencyTable=robot.getByRole("table",{name:"Control acknowledgment times"});
+  await latencyTable.waitFor();
+  for (const phase of ["Press","Renew","Release"]) {
+    await latencyTable.getByRole("row").filter({hasText:phase}).getByText(/ms$/).first().waitFor();
+  }
+  await robot.getByText(/Wire round trip 5.5 ms/).waitFor();
+  await latencyPanel.click();
+  await page.evaluate(()=>window.__workspaceTest.simulateReceipt=false);
+  console.log("PASS input expiry, no synthetic latency for old hosts and isolated Kiosk receipt timings");
   await forwardButton.click();
   await page.keyboard.down("w");
   const changeStart=(await manualCalls()).length;
@@ -609,7 +646,7 @@ try {
   const hint=await robot.locator(".drive-hint").boundingBox();
   assert(hint.y+hint.height <= (await power.boundingBox()).y,"Footer must leave the shortcuts visible");
   await robot.getByRole('button',{name:'Pause',exact:true}).waitFor();
-  await robot.getByAltText('Front left robot camera').waitFor();
+  await robot.getByRole('img',{name:'Front left robot camera'}).first().waitFor();
   await robot.getByRole('button',{name:'Move forward',exact:true}).click();
   await page.waitForFunction(()=>window.__workspaceTest.calls.some(c=>c.args?.body?.name==='drive_robot'));
   assert.equal(await page.evaluate(()=>window.__workspaceTest.installed),false);
@@ -952,14 +989,22 @@ try {
   await view("Controls");
   assert.equal(await robot.locator(".robot-camera-grid + .robot-manual-controls").count(),1);
   assert.equal(await robot.isVisible(),true);
-  await page.waitForFunction(()=>{const image=document.querySelector('img[alt="Front left robot camera"]');return image?.complete&&image.naturalWidth>0;});
+  await robot.getByRole("img",{name:"Front left robot camera"}).first().waitFor();
+  // Returning from Status preserves the previous manual-controls scroll.
+  // Offscreen cameras intentionally pause, even when a cached frame exists.
+  await robot.locator(".robot-camera-grid").scrollIntoViewIfNeeded();
+  await robot.locator(".robot-camera-tile").first().scrollIntoViewIfNeeded();
   await page.screenshot({path:join(tmpdir(), 'sourccey-robot-panel.png')});
   const connects = await callsFor("connect_robot");
   const camera = robot.locator('.robot-camera-tile img').first();
   const displayedCamera = robot.locator('.robot-camera-tile :is(img,canvas):not([hidden])').first();
   const previews=()=>page.evaluate(()=>window.__workspaceTest.calls.filter(c=>c.command==="workspace_camera_frame").length);
-  await camera.waitFor();
-  assert.match(await camera.getAttribute("src"), /^blob:/);
+  await displayedCamera.waitFor();
+  if (await displayedCamera.evaluate(node=>node.tagName)==="IMG") {
+    assert.match(await camera.getAttribute("src"), /^blob:/);
+  } else {
+    assert(await displayedCamera.evaluate(node=>node.width>0 && node.height>0));
+  }
   await page.evaluate(()=>Object.assign(window.__workspaceTest,{changing:true,frameNumber:0}));
   await page.waitForFunction(()=>window.__workspaceTest.frameNumber>=3);
   const previewCount=await previews();
@@ -984,6 +1029,7 @@ try {
     Object.assign(state,{eventPreview:true,changing:true,sampleNumber:0,cameraBlits:0});
   });
   await perfTable.getByText(/± 3 ms/).first().waitFor();
+  await perfTable.getByText("Live",{exact:true}).first().waitFor();
   await page.evaluate(()=>{window.__workspaceTest.holdPreview=true;});
   await page.waitForFunction(()=>!!window.__workspaceTest.releasePreview);
   const waiting=await previews();
@@ -992,6 +1038,8 @@ try {
   assert(pending.minIntervalMs>0 && pending.minIntervalMs<=500);
   await page.waitForTimeout(300);
   assert.equal(await previews(),waiting,"a pending event wait never queues another read");
+  await robot.getByText("Last frame · stale",{exact:true}).first().waitFor();
+  assert.equal(await previews(),waiting,"the stall indicator does not queue a second read");
   const blits=()=>page.evaluate(()=>window.__workspaceTest.cameraBlits);
   const goodImage=await camera.getAttribute("src");
   const goodBlits=await blits();
@@ -1022,6 +1070,13 @@ try {
   });
   await pin.click();
   await page.waitForFunction(()=>window.__workspaceTest.calls.filter(c=>c.command==="workspace_camera_frame"&&c.args.camera==="wrist_right").at(-1)?.args.targetFps===5);
+  // The fixture changes frame IDs while displaying the same pixels.
+  // A quiet grid should slow down even without binary repeat notifications.
+  await page.waitForFunction(()=>{
+    const latest={};
+    for (const c of window.__workspaceTest.calls) if(c.command==="workspace_camera_frame")latest[c.args.camera]=c.args.targetFps;
+    return Object.keys(latest).length===5 && Object.values(latest).every(fps=>fps===2);
+  });
   await page.evaluate(()=>{Object.assign(window.__workspaceTest,{changing:false,gridTest:false,reusedFrames:0});window.dispatchEvent(new Event("online"));});
   await pin.waitFor({state:"hidden"});
   await page.waitForFunction(()=>window.__workspaceTest.reusedFrames>=2);

@@ -50,4 +50,6 @@
 .scroll td { color: #d9e6ef; }
 .scroll td:nth-child(2) { color: #8bddce; }
 .scroll td.warning { color: #ffb078; }
+.live, .status { display: block; font-size: 10px; color: #8bddce; }
+.status { color: #ffb078; }
 .scroll tbody tr + tr > * { border-top: 1px solid #ffffff12; }

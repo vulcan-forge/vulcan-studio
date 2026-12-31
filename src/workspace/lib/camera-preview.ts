@@ -11,19 +11,28 @@ type Preview = {
   frameId?: string;
   unchanged?: boolean;
   jpeg?: Uint8Array<ArrayBuffer>;
+  video?: { bytes: Uint8Array<ArrayBuffer>; sampleId: string; previousMs: string };
   jpegBase64?: string;
 };
 
 const decoder = new TextDecoder();
 export function parsePreview(packet: ArrayBuffer, camera: string, known?: string, afterSample?: string): Preview {
   const bytes = new Uint8Array(packet);
-  const end = bytes.subarray(0, 2048).indexOf(10);
-  if (end <= 0) throw new Error("Missing preview metadata.");
-  const info = JSON.parse(decoder.decode(bytes.subarray(0, end)));
+  // Current desktop replies place metadata after the JPEG to let the
+  // decoder take ownership at offset zero. Older workers put JSON first.
+  const annexB = bytes[0] === 0 && bytes[1] === 0 &&
+    (bytes[2] === 1 || (bytes[2] === 0 && bytes[3] === 1));
+  const payloadFirst = annexB || (bytes[0] === 255 && bytes[1] === 216);
+  const offset = payloadFirst ? Math.max(0, bytes.length - 2049) : 0;
+  const separator = payloadFirst ? bytes.subarray(offset).lastIndexOf(10) :
+    bytes.subarray(0, 2048).indexOf(10);
+  if (separator < 0) throw new Error("Missing preview metadata.");
+  const end = offset + separator;
+  const info = JSON.parse(decoder.decode(payloadFirst ? bytes.subarray(end+1) : bytes.subarray(0, end)));
   if (info?.camera !== camera || !Number.isFinite(info.observedAt) ||
       typeof info.frameId !== "string" || !/^[a-f0-9]{32}$/.test(info.frameId))
     throw new Error("Invalid camera metadata.");
-  const frame = bytes.subarray(end + 1);
+  const frame = payloadFirst ? bytes.subarray(0, end) : bytes.subarray(end + 1);
   const metadata: Preview = {observedAt: info.observedAt, frameId: info.frameId};
   if (info.eventDriven === true) {
     // An identical JPEG may represent a new capture. Advance by capture
@@ -34,6 +43,13 @@ export function parsePreview(packet: ArrayBuffer, camera: string, known?: string
     metadata.event = {sampleId: info.sampleId, waitMs: info.waitMs};
     if (Number.isFinite(info.clockErrorMs) && info.clockErrorMs >= 0)
       metadata.event.clockErrorMs = info.clockErrorMs;
+  }
+  if (annexB || info.previousMs !== undefined) {
+    if (!annexB || !metadata.event || info.unchanged || frame.length < 5 || frame.length > 262144 ||
+        typeof info.previousMs !== "string" || !/^[0-9]{1,20}$/.test(info.previousMs) ||
+        BigInt(info.previousMs) >= BigInt(metadata.event.sampleId))
+      throw new Error("Invalid H.264 preview.");
+    return {...metadata, video: {bytes:frame, sampleId:metadata.event.sampleId, previousMs:info.previousMs}};
   }
   if (info.unchanged === true) {
     if (frame.length || info.frameId !== known) throw new Error("Unmatched camera frame.");
@@ -50,14 +66,14 @@ export function parsePreview(packet: ArrayBuffer, camera: string, known?: string
 let binaryAvailable: Promise<boolean> | undefined;
 export async function readPreview(robotId: string, camera: string, known: string | undefined,
                                   still: boolean, signal: AbortSignal, targetFps?: number,
-                                  cursor?: PreviewCursor): Promise<Preview> {
+                                  cursor?: PreviewCursor, h264 = false): Promise<Preview> {
   signal.throwIfAborted();
   const desktop = !still && isTauri();
   if (desktop && await (binaryAvailable ??= desktopInfo().then(info => info.binaryPreview === true).catch(() => false))) {
     signal.throwIfAborted();
     try {
       const packet = await invoke<ArrayBuffer>("workspace_camera_frame", {
-        robotId, camera, ifFrameId: known ?? "initial", targetFps,
+        robotId, camera, ifFrameId: known ?? "initial", targetFps, h264,
         afterSample: cursor?.afterSample, minIntervalMs: cursor?.minIntervalMs ?? 0,
       });
       signal.throwIfAborted();
@@ -92,36 +108,115 @@ export function currentPreview(observedAt: number, lastShown: number, nowMs: num
 // distributed evenly. Hiding the pinned tile releases its whole share.
 let visibleFeeds = 0;
 let pinnedFeeds = 0;
+let quietFeeds = 0;
+
+// Compare a small, local sample with the last change, so gradual movement
+// accumulates. Ignore isolated noisy pixels and small exposure fluctuations.
+export function sceneActivity() {
+  let reference: Uint8ClampedArray | undefined;
+  let since: number | undefined;
+  return {
+    reset() { reference = since = undefined; },
+    quiet(pixels: Uint8ClampedArray | undefined, now: number) {
+      if (pixels) {
+        let changed = 0;
+        if (reference) {
+          for (let i = 0; i < pixels.length; i += 4) {
+            const delta = Math.abs(pixels[i]! - reference[i]!) +
+              Math.abs(pixels[i+1]! - reference[i+1]!) +
+              Math.abs(pixels[i+2]! - reference[i+2]!);
+            if (delta > 60 && ++changed >= 6) break;
+          }
+        }
+        if (!reference || changed >= 6) {
+          reference = pixels;
+          since = now;
+        }
+      }
+      since ??= now;
+      return now - since >= 2000;
+    },
+  };
+}
+
 export function previewPacer() {
   let visible = false;
   let pinned = false;
+  let quiet = false;
+  const scene = sceneActivity();
+  let sampler: CanvasRenderingContext2D | null | undefined;
+  let nextCheck = 0;
   let fps = 4;
   let frameBytes = 0;
   let loadLimit = 15;
+  function setQuiet(next: boolean) {
+    if (quiet === next) return;
+    if (visible && !pinned) quietFeeds += next ? 1 : -1;
+    quiet = next;
+  }
+  function resetScene() {
+    setQuiet(false);
+    scene.reset();
+    nextCheck = 0;
+  }
   function ceiling() {
     const feeds = Math.max(1, visibleFeeds);
     const main = Math.min(15 / 24, 4 / (feeds + 3 * pinnedFeeds));
-    const share = pinned && visible ? main :
-      (1 - pinnedFeeds * main) / Math.max(1, feeds - pinnedFeeds);
+    const ordinary = Math.max(1, feeds - pinnedFeeds);
+    const remaining = 1 - pinnedFeeds * main;
+    const low = Math.min(2 / 24, remaining / ordinary);
+    const share = pinned && visible ? main : quiet && feeds > 1 ? low :
+      (remaining - quietFeeds * low) / Math.max(1, ordinary - quietFeeds);
     return Math.min(15, 24 * share, 6 * 1024 * 1024 * share / Math.max(1, frameBytes), loadLimit);
   }
   return {
     visible(next: boolean) {
       if (visible === next) return;
+      resetScene();
       visible = next;
       visibleFeeds += next ? 1 : -1;
       if (pinned) pinnedFeeds += next ? 1 : -1;
       fps = 4;
+      loadLimit = 15;
+      if (!visible) sampler = undefined;
     },
     prioritize(next: boolean) {
       if (pinned === next) return;
+      resetScene();
       pinned = next;
       if (visible) pinnedFeeds += next ? 1 : -1;
+    },
+    resetScene,
+    activity() { return pinned ? "Pinned" : quiet ? "Quiet" : "Normal"; },
+    // Sample the already decoded source, never the WebGL framebuffer.
+    // A failed or forbidden readback leaves normal rate allocation intact.
+    sample(source: CanvasImageSource) {
+      if (!visible || pinned || sampler === null) return;
+      if (visibleFeeds < 2) { resetScene(); return; }
+      const now = performance.now();
+      if (now < nextCheck) return;
+      nextCheck = now + 450;
+      try {
+        if (!sampler) {
+          const canvas = document.createElement("canvas");
+          canvas.width = 16;
+          canvas.height = 12;
+          sampler = canvas.getContext("2d", {willReadFrequently:true});
+        }
+        if (!sampler) { resetScene(); return; }
+        sampler.drawImage(source, 0, 0, 16, 12);
+        setQuiet(scene.quiet(sampler.getImageData(0, 0, 16, 12).data, now));
+      } catch {
+        sampler = null;
+        resetScene();
+      }
     },
     targetFps() {
       return Math.max(1, Math.round(ceiling()));
     },
     delay(elapsedMs: number, bytes: number, unchanged: boolean) {
+      if (unchanged && visible && !pinned && visibleFeeds > 1)
+        setQuiet(scene.quiet(undefined, performance.now()));
       if (bytes > 0) frameBytes = bytes;
       // Leave at least 40% of the period free for controls and UI work.
       loadLimit = 600 / Math.max(1, elapsedMs);

@@ -21,6 +21,8 @@ import { Teleoperator } from "./teleoperator";
 import { RobotRequired } from "./robot-required";
 import { BackButton } from "./back-button";
 import { useManualDrive } from "../hooks/use-manual-drive";
+import { ControlDiagnostics } from "./control-diagnostics";
+import type { ControlReply } from "../lib/control-latency";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bot, Box, Camera, ChevronDown, Eye, Gauge, Pause, Play, Radio, RotateCcw, RotateCw, Settings2, Unplug } from "./icons";
 import type { useRobotWorkspace } from "../hooks/use-robot-workspace";
@@ -57,7 +59,10 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
     let inFlight = false;
     let finished = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let retry = 500;
+    let retry = 250;
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    let freshUntil = 0;
+    let renderPath = "Image";
     let lastSecond = -1;
     const stats = still ? undefined : monitorPreview(id, name);
     let lastShown = -Infinity;
@@ -66,6 +71,14 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
     let cursor: PreviewCursor | undefined;
     let paint: number | undefined;
     const ready = () => !controller.signal.aborted && !document.hidden && visible && !finished;
+    // At most one timer per visible live tile, even during a blocked IPC read.
+    const checkFreshness = () => {
+      watchdog = undefined;
+      if (!ready()) return;
+      const remaining = freshUntil - performance.now();
+      if (remaining > 0) watchdog = setTimeout(checkFreshness, Math.ceil(remaining));
+      else setFailed(true);
+    };
     const cancelPaint = () => {
       if (paint !== undefined) cancelAnimationFrame(paint);
       paint = undefined;
@@ -80,6 +93,12 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
         if (ready() && displayed()) stats.presented(capturedAt, clockErrorMs);
       });
     };
+    const backoff = () => {
+      // Stagger retries after shared link failures.
+      const delay = retry + Math.floor(Math.random() * 100);
+      retry = Math.min(4000, retry * 2);
+      return delay;
+    };
     const next = async () => {
       if (!ready() || inFlight) return;
       inFlight = true;
@@ -90,9 +109,12 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
       try {
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(1800)]);
         const known = displayed() ? frameId : undefined;
-        const data = await readPreview(id, name, known, still, signal, pace.targetFps(), cursor);
+        const rate = pace.targetFps();
+        const data = await readPreview(id, name, known, still, signal, rate, cursor,
+          !still && !!cursor && renderer.requestVideo(rate));
         cursor = undefined;
-        bytes = data.jpeg?.byteLength ?? data.jpegBase64?.length ?? 0;
+        const binary = data.video?.bytes ?? data.jpeg;
+        bytes = binary?.byteLength ?? data.jpegBase64?.length ?? 0;
         const advance = (loadMs: number, unchanged: boolean) => {
           delay = pace.delay(loadMs, bytes, unchanged);
           if (data.event) {
@@ -106,10 +128,12 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
           if (!hidden && (still || (!data.frameId && performance.now()-start < 500) ||
               (data.frameId && currentPreview(data.observedAt, lastShown, Date.now())))) return false;
           const elapsed = previewLoadMs(performance.now()-start, data.event?.waitMs);
-          stats?.record("skipped", elapsed, bytes);
           if (!hidden) {
+            stats?.record("skipped", elapsed, bytes);
             setFailed(true);
-            advance(elapsed, false);
+            frameId = undefined;
+            pace.resetScene();
+            delay = backoff();
           }
           return true;
         };
@@ -118,15 +142,23 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
         if (unchanged) {
           if (!known || data.frameId !== known) throw new Error("Camera preview is out of sync.");
         } else {
-          if (!data.jpeg && !data.jpegBase64) throw new Error("Missing camera image.");
-          unchanged = displayed() && !data.jpeg && previous.current === data.jpegBase64;
+          if (!binary && !data.jpegBase64) throw new Error("Missing camera image.");
+          unchanged = displayed() && !binary && previous.current === data.jpegBase64;
           if (!unchanged) {
-            // Only event-driven Kiosk previews use the accelerated route.
-            // Snapshots and legacy feeds retain the browser image path.
-            const result = data.event && data.jpeg
-              ? await renderer.draw(data.jpeg, obsolete) : "fallback";
+            // A binary preview owns one disposable IPC buffer. Old and new
+            // Kiosks can use the same renderer without changing transport.
+            const result = binary && !still
+              ? await renderer.draw(binary, obsolete, pace.sample, true, data.video) : "fallback";
+            if (result === "retry" || (data.video && result === "fallback")) {
+              if (data.video) cursor = {afterSample:data.video.sampleId, minIntervalMs:0};
+              frameId = undefined;
+              delay = 50;
+              stats?.record("skipped", performance.now()-start, bytes);
+              return;
+            }
             if (result === "skipped") return;
             if (result === "shown") {
+              renderPath = renderer.path();
               if (!picture.hidden) {
                 picture.hidden = true;
                 picture.removeAttribute("src");
@@ -136,12 +168,14 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
               if (screen.hidden) screen.hidden = false;
             } else {
               renderer.pause();
+              renderPath = "Image";
               const nextUrl = data.jpeg ? URL.createObjectURL(new Blob([data.jpeg], {type:"image/jpeg"})) : undefined;
               const candidate = new window.Image();
               try {
                 candidate.src = nextUrl ?? "data:image/jpeg;base64," + data.jpegBase64;
                 await candidate.decode();
                 if (obsolete()) return;
+                if (!still) pace.sample(candidate);
                 picture.src = candidate.src;
                 if (picture.hidden) picture.hidden = false;
                 if (!screen.hidden) {
@@ -159,7 +193,10 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
           previous.current = data.frameId ? undefined : data.jpegBase64;
         }
         const elapsed = previewLoadMs(performance.now() - start, data.event?.waitMs);
-        stats?.record(unchanged ? "unchanged" : "shown", elapsed, bytes, data.observedAt);
+        if (stats?.measuring()) {
+          stats.record(unchanged ? "unchanged" : "shown", elapsed, bytes, data.observedAt,
+            renderPath, pace.activity(), pace.targetFps());
+        }
         if (!unchanged) markPaint(data.observedAt, data.event?.clockErrorMs);
         lastShown = data.observedAt;
         advance(elapsed, unchanged);
@@ -170,17 +207,21 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
         }
         setHasFrame(true);
         setFailed(false);
-        retry = 500;
+        if (!still) {
+          freshUntil = performance.now() + 1200;
+          if (watchdog === undefined) checkFreshness();
+        }
+        retry = 250;
         finished = still;
       } catch {
         cursor = undefined;
         frameId = undefined;
         if (ready() && issued === generation) {
           stats?.record("error", performance.now()-start, bytes);
+          pace.resetScene();
           setFailed(true);
           finished = still;
-          delay = retry;
-          retry = Math.min(4000, retry * 2);
+          delay = backoff();
         }
       } finally {
         inFlight = false;
@@ -194,13 +235,23 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
     };
     const resume = () => {
       clearTimeout(timer);
+      clearTimeout(watchdog);
+      watchdog = undefined;
       cancelPaint();
       cursor = undefined;
       if (finished || controller.signal.aborted) return;
       generation++;
       pace.visible(!still && ready());
-      if (ready()) void next();
+      if (ready()) {
+        retry = 250;
+        if (!still) {
+          freshUntil = performance.now() + 1200;
+          checkFreshness();
+        }
+        void next();
+      }
       else {
+        stats?.suspend();
         renderer.pause();
         setFailed(true);
       }
@@ -217,6 +268,7 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
     return () => {
       controller.abort();
       clearTimeout(timer);
+      clearTimeout(watchdog);
       cancelPaint();
       renderer.pause();
       stats?.close();
@@ -225,8 +277,7 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
       document.removeEventListener("visibilitychange", resume);
     };
   }, [id, name, active, still, pace]);
-  const quiet = useLinkGrace(id, active && hasFrame && !failed);
-  const showTime = hasFrame && (quiet || (active && !failed));
+  const showTime = hasFrame && active && !failed;
   return <article ref={tile} className={priority ? "robot-camera-tile "+styles.selected : "robot-camera-tile"} aria-label={`${label(name)} camera`}>
     {/* Native image updates avoid routing each JPEG through Next's image component. */}
     {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -240,7 +291,7 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
       onClick={()=>select(priority ? "all" : name)}><Pin size={14} aria-hidden="true"/></button>}
     <span className="robot-camera-freshness">
       <time ref={clock} hidden={!showTime} />
-      {!showTime && <span>{hasFrame ? "Last frame · stale" : !active ? "Paused" : failed ? "Feed unavailable" : "Connecting"}</span>}
+      {!showTime && <span>{hasFrame ? "Last frame · stale" : !active ? "Paused" : failed ? still ? "Feed unavailable" : "Reconnecting" : "Connecting"}</span>}
     </span>
   </article>;
 });
@@ -327,20 +378,20 @@ function ConnectedRobotDetails({ w }: { w: Workspace }) {
     : !baseReady ? "Wheel controls unavailable"
     : shortcuts;
   const hold=drive.hold, release=drive.release, releaseManual=drive.releaseManual;
-  const keyboardDrive = useCallback((key: string, pressed: boolean) => {
-    if (!pressed) { releaseManual(); return; }
+  const keyboardDrive = useCallback((key: string, pressed: boolean, event?: Event) => {
+    if (!pressed) { releaseManual(event); return; }
     const directions: Record<string,string> = {
       w:"forward", s:"backward", a:"left", d:"right", z:"turn_left", x:"turn_right", q:"up", e:"down"
     };
     const direction = directions[key];
-    if (direction && (key==="q" || key==="e" ? liftReady : baseReady)) hold(direction);
+    if (direction && (key==="q" || key==="e" ? liftReady : baseReady)) hold(direction, event);
   }, [hold, releaseManual, liftReady, baseReady]);
   useDriveKeyboard(panel, manual, keyboardDrive);
   const press = (direction: string) => ({
-    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => { e.preventDefault(); e.currentTarget.focus({preventScroll:true}); e.currentTarget.setPointerCapture(e.pointerId); drive.hold(direction); },
+    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => { e.preventDefault(); e.currentTarget.focus({preventScroll:true}); e.currentTarget.setPointerCapture(e.pointerId); drive.hold(direction, e); },
     onPointerUp: drive.release, onPointerCancel: drive.release, onLostPointerCapture: drive.release, onBlur: drive.releaseManual,
-    onKeyDown: (e: React.KeyboardEvent<HTMLButtonElement>) => { if (!e.repeat && [" ", "Enter"].includes(e.key)) { e.preventDefault(); drive.hold(direction); } },
-    onKeyUp: (e: React.KeyboardEvent<HTMLButtonElement>) => { if ([" ", "Enter"].includes(e.key)) { e.preventDefault(); drive.release(); } },
+    onKeyDown: (e: React.KeyboardEvent<HTMLButtonElement>) => { if (!e.repeat && [" ", "Enter"].includes(e.key)) { e.preventDefault(); drive.hold(direction, e); } },
+    onKeyUp: (e: React.KeyboardEvent<HTMLButtonElement>) => { if ([" ", "Enter"].includes(e.key)) { e.preventDefault(); drive.release(e); } },
   });
   if(!w.rightOpen)return null;
 
@@ -406,17 +457,21 @@ function ConnectedRobotDetails({ w }: { w: Workspace }) {
             {(access.parts.includes("base") || access.parts.includes("lift")) && <div className="robot-drive-layout">{access.parts.includes("base") && <div className="robot-direction-pad">{[["turn_left","Rotate left",RotateCcw],["forward","Forward",ArrowUp],["turn_right","Rotate right",RotateCw],["left","Left",ArrowLeft],["backward","Backward",ArrowDown],["right","Right",ArrowRight]].map(([direction,name,Icon])=>{const DirectionIcon=Icon as typeof ArrowUp;return <button key={direction as string} aria-label={`Move ${String(name).toLowerCase()}`} disabled={!manual || !baseReady} {...press(direction as string)}><DirectionIcon size={20}/><span>{name as string}</span></button>;})}</div>}{access.parts.includes("lift") && <div className="robot-lift-pad"><button disabled={!manual || !liftReady} aria-label="Lift up" {...press("up")}><ArrowUp size={18}/>Lift</button><button disabled={!manual || !liftReady} aria-label="Lift down" {...press("down")}><ArrowDown size={18}/>Lower</button></div>}</div>}
             <div className="drive-hint" role="status">{hint}
             </div>
+            <ControlDiagnostics metrics={drive.metrics}/>
             {(access.parts.includes("left") || access.parts.includes("right")) && <ArmPanel installed={access.parts} key={w.selected} streaming={connection?.jointStreaming===true} absolute={connection?.jointTargets===true} readFeedback={readFeedback} fault={connection?.linkEpoch} desktop hostFault={connection?.hostControl?.actions_enabled===false?connection.hostControl.error||"Start accepting actions":undefined} voiceArm={w.studio.voiceArm} driveBusy={drive.active} agent={w.studio.armAgent} expand={w.studio.expand} control={w.studio.armControl} plan={w.studio.armPlan}
               pose={capabilities?.calibration_pose} sequence={connection?.observationsReceived}
               enabled={manual} positions={connection?.observation?.state} busy={busy}
               available={side=>!busy(side) && capabilities?.arms?.[side]?.ready===true && capabilities.joint_units==="normalized"}
               send={async(side,joint,target,direction,signal)=>{
                 if (!w.selected) return false;
+                const sent = performance.now();
                 try {
-                  await robotTool(w.selected,"step_robot_joint",{side,joint,target,jog_direction:direction,link_epoch:connection?.linkEpoch},signal);
+                  const reply = await robotTool<ControlReply>(w.selected,"step_robot_joint",{side,joint,target,jog_direction:direction,link_epoch:connection?.linkEpoch},signal);
+                  drive.metrics.record("Joint", sent, sent, reply);
                   return true;
                 } catch(error) {
                   if(signal?.aborted) return false;
+                  drive.metrics.failed();
                   runtime.setError(error instanceof Error ? error.message : String(error));
                   throw error;
                 }

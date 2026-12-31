@@ -61,6 +61,7 @@ rust_decimal = { version = "1.35", features = ["serde"] }
 # Add migration dependency
 migration = { path = "migration" }
 russh = { version = "0.66.2", default-features = false, features = ["ring", "rsa"] }
+prost = "0.14"
 
 # Add HTTP client for API calls
 

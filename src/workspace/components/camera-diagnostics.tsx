@@ -51,10 +51,15 @@ function PreviewStats({ robotId }: { robotId: string }) {
           <th scope="col">Repeats</th>
           <th scope="col">Skips</th>
           <th scope="col">Errors</th>
+          <th scope="col">Target FPS</th>
+          <th scope="col">Renderer</th>
+          <th scope="col">Recoveries</th>
         </tr></thead>
         <tbody>{rows.map((row, index) => (
           <tr key={row.name + "-" + index}>
-            <th scope="row" title={row.name}>{row.name.replaceAll("_", " ")}</th>
+            <th scope="row" title={row.name}>{row.name.replaceAll("_", " ")}
+              <span className={row.health === "Live" ? styles.live : styles.status}>{row.health}</span>
+            </th>
             <td>{row.fps.toFixed(1)}</td>
             <td>{Math.round(row.kibPerSecond)}</td>
             <td>{milliseconds(row.p95Ms)}{row.clockErrorMs !== null && <span> ± {Math.ceil(row.clockErrorMs)} ms</span>}</td>
@@ -63,13 +68,16 @@ function PreviewStats({ robotId }: { robotId: string }) {
             <td>{row.repeats}</td>
             <td>{row.skipped}</td>
             <td className={row.errors ? styles.warning : undefined}>{row.errors}</td>
+            <td>{row.targetFps === undefined ? "—" : row.targetFps + " · " + row.activity}</td>
+            <td>{row.renderPath ?? "—"}</td>
+            <td>{row.recoveries}</td>
           </tr>
         ))}</tbody>
       </table>
     </div>
     <p>Last 5 seconds · P95 estimates camera capture to the next paint for new images.
       ± shows clock uncertainty. Load excludes time waiting for a capture.
-      Age includes repeats.</p>
+      Age includes repeats. Recoveries count successful retries since opening this panel.</p>
   </>;
 }
 

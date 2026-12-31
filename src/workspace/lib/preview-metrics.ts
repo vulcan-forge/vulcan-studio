@@ -7,6 +7,11 @@ type Counts = ReturnType<typeof counters>;
 type Feed = {
   name: string;
   observedAt?: number;
+  renderPath?: string;
+  activity?: string;
+  targetFps?: number;
+  failures: number;
+  recoveries: number;
   current: Counts;
   history: (Counts & { duration: number })[];
 };
@@ -19,21 +24,33 @@ export function monitorPreview(robot: string, name: string) {
   const id = Symbol();
   let closed = false;
   return {
-    record(outcome: Outcome, elapsedMs: number, bytes = 0, observedAt?: number) {
+    record(outcome: Outcome, elapsedMs: number, bytes = 0, observedAt?: number,
+           renderPath?: string, activity?: string, targetFps?: number) {
       if (!observers.size || closed) return;
       for (const observer of observers) {
         if (observer.robot !== robot) continue;
         let feed = observer.feeds.get(id);
         if (!feed) {
-          feed = { name, current: counters(), history: [] };
+          feed = { name, current: counters(), history: [], failures: 0, recoveries: 0 };
           observer.feeds.set(id, feed);
         }
         feed.current[outcome]++;
         feed.current.bytes += bytes;
         if (outcome === "shown") feed.current.elapsedMs += elapsedMs;
-        if ((outcome === "shown" || outcome === "unchanged") && observedAt !== undefined)
+        if (outcome === "error" || outcome === "skipped") {
+          feed.failures++;
+        } else {
+          if (feed.failures) feed.recoveries++;
+          feed.failures = 0;
           feed.observedAt = observedAt;
+          feed.renderPath = renderPath;
+          feed.activity = activity;
+          feed.targetFps = targetFps;
+        }
       }
+    },
+    suspend() {
+      for (const observer of observers) observer.feeds.delete(id);
     },
     measuring() {
       return !closed && observers.size > 0;
@@ -90,6 +107,11 @@ export function observePreviews(robot: string, started = performance.now()) {
         const age = wallClock - (feed.observedAt ?? NaN) * 1000;
         return {
           name: feed.name,
+          health: feed.failures ? "Retrying" : !Number.isFinite(age) || age >= 1200 ? "Stalled" : "Live",
+          recoveries: feed.recoveries,
+          renderPath: feed.renderPath,
+          activity: feed.activity,
+          targetFps: feed.targetFps,
           fps: total.shown * 1000 / ms,
           kibPerSecond: total.bytes * 1000 / (1024 * ms),
           meanMs: total.shown ? total.elapsedMs / total.shown : null,

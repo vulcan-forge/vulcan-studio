@@ -61,7 +61,66 @@ try {
     await draw(a,full); checkPixels(left,320,240);
     const renderer=ext.call(context,"WEBGL_debug_renderer_info");
     const driver=renderer?context.getParameter(renderer.UNMASKED_RENDERER_WEBGL):"unreported";
+    let avc="unsupported";
+    if (typeof VideoDecoder !== "undefined" && typeof VideoEncoder !== "undefined") {
+      const config={codec:"avc1.42E01F",width:320,height:240,latencyMode:"realtime",
+        hardwareAcceleration:"prefer-software",avc:{format:"annexb"}};
+      const [decodeOK, encodeOK] = await Promise.all([
+        VideoDecoder.isConfigSupported({codec:config.codec,codedWidth:320,codedHeight:240,
+          hardwareAcceleration:"prefer-hardware",optimizeForLatency:true}),
+        VideoEncoder.isConfigSupported(config),
+      ]);
+      if (decodeOK.supported && encodeOK.supported) {
+        const packets=[];
+        const enc=new VideoEncoder({output:chunk=>{
+          const bytes=new Uint8Array(chunk.byteLength); chunk.copyTo(bytes);
+          packets.push({bytes,key:chunk.type==="key"});
+        },error:e=>{throw e;}});
+        enc.configure(config);
+        const frameSource=canvas();
+        frameSource.width=320;frameSource.height=240;
+        frameSource.getContext("2d").drawImage(left,0,0);
+        for(let i=0;i<3;i++) {
+          const frame=new VideoFrame(frameSource,{timestamp:i*66000});
+          enc.encode(frame,{keyFrame:i!==1});frame.close();
+        }
+        await enc.flush(); enc.close();
+        check(packets.length===3 && packets[0].key && packets[2].key,"Missing test IDR");
+        a.requestVideo(12);
+        for(let i=0;i<50 && !a.requestVideo(12);i++)await new Promise(r=>setTimeout(r,10));
+        check(a.requestVideo(12),"Hardware capability ignored");
+        const coded=async(i,previousMs)=>a.draw(packets[i].bytes,always,undefined,true,
+          {sampleId:String(i+1),previousMs});
+        check(await coded(0,"0")==="shown" && a.path()==="WebGL · H.264","IDR failed");
+        checkPixels(left,320,240);
+        check(await coded(1,packets[1].key?"0":"1")==="shown","Second sample failed");
+        check(await coded(1,"9")==="retry","Missing reference was decoded");
+        check(await coded(2,"0")==="shown","Resync failed");
+        checkPixels(left,320,240);
+        check(!a.requestVideo(4),"Quiet tile retained coded demand");
+        await draw(a,full);
+        avc="decoded";
+      }
+    }
     const initial=context;
+    // Old packets at odd offsets must stay borrowed. Current packets with
+    // trailing metadata can transfer their backing store directly.
+    const packet=new Uint8Array(37+small.length);
+    const legacy=packet.slice();
+    legacy.set(small,37);
+    check(await a.draw(legacy.subarray(37),always,undefined,true)==="shown" && legacy.byteLength,
+      "Legacy metadata prefix was transferred");
+    packet.set(small);
+    let sampled=0;
+    check(await a.draw(packet.subarray(0,small.length),always,()=>sampled++,true)==="shown",
+      "Owned packet failed");
+    checkPixels(left,160,120);
+    check(sampled===1 && full.length>0,"Sample or borrowed packet ownership failed");
+    if(globalThis.ImageDecoder) {
+      check(a.path()==="WebGL · WebCodecs","Decoder silently fell back");
+      check(packet.byteLength===0,"Disposable JPEG was copied instead of transferred");
+    }
+    await draw(a,full);
     await draw(b,small); checkPixels(right,160,120);
     check(initial===context,"Tiles should share GPU resources");
     check(await a.draw(small,()=>true)==="skipped","Stale bitmap accepted");
@@ -71,6 +130,14 @@ try {
     globalThis.ImageDecoder=undefined;
     await draw(b,small); checkPixels(right,160,120);
     globalThis.ImageDecoder=decode;
+    if(decode){
+      const bad=previewRenderer(canvas());
+      const broken=Uint8Array.of(255,216,0,255,217);
+      check(await bad.draw(broken,always,undefined,true)==="retry","Detached corrupt frame was reused");
+      await draw(bad,small);
+      check(bad.path()==="WebGL · Bitmap","Bitmap decoder recovery failed");
+      bad.pause();
+    }
     ext.call(initial,"WEBGL_lose_context").loseContext();
     check(await b.draw(full,always)==="fallback","Context loss did not select image fallback");
     b.pause();
@@ -80,7 +147,7 @@ try {
     await draw(a,small); checkPixels(left,160,120);
     a.pause();
     check(context.isContextLost(),"Last tile did not release GPU context");
-    return {driver, decoder:!!decode};
+    return {driver, decoder:!!decode,avc};
   });
   assert.deepEqual(errors,[]);
   console.log("PASS camera upload, orientation, downscaling, skips, pause, resume and fallback",result);

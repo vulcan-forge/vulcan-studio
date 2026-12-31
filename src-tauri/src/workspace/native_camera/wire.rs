@@ -15,6 +15,8 @@ use tokio::{
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Header<'a> {
+    #[serde(default)]
+    h264: bool,
     binding: &'a str,
     nonce: u64,
     received_ms: u64,
@@ -26,6 +28,7 @@ struct Header<'a> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Meta<'a> {
+    previous_ms: Option<u64>,
     name: &'a str,
     bytes: usize,
     captured_ms: u64,
@@ -33,12 +36,14 @@ struct Meta<'a> {
 }
 
 struct Image {
+    previous_ms: Option<u64>,
     jpeg: Arc<Vec<u8>>,
     captured_ms: u64,
     preview: bool,
 }
 
 struct Batch {
+    h264: bool,
     nonce: u64,
     received_ms: u64,
     sent_ms: u64,
@@ -89,22 +94,52 @@ async fn batch(input: &mut (impl AsyncRead + Unpin), link: &Link) -> io::Result<
                 return Err(ErrorKind::UnexpectedEof.into());
             }
         }
-        if !jpeg.starts_with(&[255, 216]) || !jpeg.ends_with(&[255, 217]) {
+        if let Some(reference) = meta.previous_ms {
+            if !header.h264
+                || !meta.preview
+                || reference >= meta.captured_ms
+                || meta.bytes > 262144
+                || !valid_avc(&jpeg, reference == 0)
+            {
+                return Err(invalid());
+            }
+        } else if !jpeg.starts_with(&[255, 216]) || !jpeg.ends_with(&[255, 217]) {
             return Err(invalid());
         }
         images[index] = Some(Image {
+            previous_ms: meta.previous_ms,
             jpeg,
             captured_ms: meta.captured_ms,
             preview: meta.preview,
         });
     }
     Ok(Batch {
+        h264: header.h264,
         nonce: header.nonce,
         received_ms: header.received_ms,
         sent_ms: header.sent_ms,
         images,
         received,
     })
+}
+
+// Each Annex B IDR must carry its own parameter sets. A delta must
+// reference an earlier capture and cannot masquerade as an IDR.
+fn valid_avc(bytes: &[u8], key: bool) -> bool {
+    if !bytes.starts_with(&[0, 0, 1]) && !bytes.starts_with(&[0, 0, 0, 1]) {
+        return false;
+    }
+    let (mut sps, mut pps) = (false, false);
+    for nal in bytes.windows(4).filter(|w| w[..3] == [0, 0, 1]) {
+        match nal[3] & 31 {
+            7 => sps = true,
+            8 => pps = true,
+            5 => return key && sps && pps,
+            1 => return !key,
+            _ => {}
+        }
+    }
+    false
 }
 
 // Map the host monotonic clock to local Instant with a four-timestamp
@@ -160,6 +195,9 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
     renew.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut nonce = 0u64;
     let mut last_ack = 0;
+    let mut supports_video = false;
+    let mut requested_video = None;
+    let mut active_video = None;
     let mut sent = Instant::now();
     let mut anchor: Option<Anchor> = None;
     let mut last_host_time = 0;
@@ -178,8 +216,10 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
                 _ = renew.tick() => {
                     if nonce != last_ack {return Err(io::ErrorKind::TimedOut.into());}
                     nonce += 1;
-                    let rates = link.rates().ok_or_else(invalid)?;
-                    let line = format!("{} preview {rates} {nonce}\n", link.binding);
+                    let (rates, slot) = link.subscription(supports_video).ok_or_else(invalid)?;
+                    requested_video = slot;
+                    let suffix = slot.map(|n| format!(" avc={n}")).unwrap_or_default();
+                    let line = format!("{} preview {rates}{suffix} {nonce}\n", link.binding);
                     sent = Instant::now();
                     timeout(Duration::from_millis(150), write.write_all(line.as_bytes())).await??;
                 },
@@ -198,19 +238,25 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
             }) {
                 anchor = Some(sample);
             }
+            supports_video = h.h264;
+            active_video = requested_video;
             last_ack = h.nonce;
         }
         let reference = anchor.ok_or_else(invalid)?;
         let now = Instant::now();
         for (index, image) in h.images.into_iter().enumerate() {
             let Some(image) = image else { continue };
+            if image.previous_ms.is_some() && active_video != Some(index) {
+                return Err(invalid());
+            }
             if let Some(at) = reference.capture(image.captured_ms, now) {
-                link.publish(
+                link.publish_image(
                     index,
                     image.captured_ms,
                     at,
                     reference.error_ms,
                     image.preview,
+                    image.previous_ms,
                     image.jpeg,
                 );
             }
