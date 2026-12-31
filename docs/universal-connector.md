@@ -117,6 +117,25 @@ The desktop retains only the latest sample plus a fresh original per
 camera. Capture IDs and image IDs are separate so repeated bytes can
 refresh an observation without another image decode.
 
+### Congestion feedback
+
+Studio uses existing camera renewals, batch delivery and native control
+receipts on each robot connection. It subtracts reported host processing
+time from round trips. A slow command can reduce camera demand even when
+camera delivery looks healthy. The control task records its peak delay in
+an atomic counter and the existing health report consumes it. The camera
+task adjusts the subscription on TCP 5559. No extra control messages or
+periodic probes are sent.
+
+A delayed sample reduces the budget. A severe delay can apply the lowest
+budget immediately. Recovery requires clean camera acknowledgments, with
+at least two seconds between increases. The original display targets
+stay intact. Quiet or hidden tiles receive no extra demand. An active
+H.264 feed retains an 8 FPS minimum requested rate to avoid encoder restarts.
+The optional binary preview field `networkFps` reports the lower requested
+rate. It is absent at normal rates. The Kiosk can still send original JPEGs
+for snapshots and apply its own bandwidth controls.
+
 ### Optional H.264 preview
 
 On port 5559 a Kiosk configured for hardware encoding returns `h264: true`
@@ -131,6 +150,13 @@ wrist left, wrist right order. Studio chooses one eligible feed with the
 highest requested rate, at least 8 FPS. Removing the suffix revokes the
 request. A Kiosk without the optional encoder and clients without the
 decoder use ordinary JPEGs.
+
+On a Kiosk with a validated hardware encoder and a camera supporting
+320 × 240 packed YUYV, `SOURCCEY_H264_RAW_CAMERA=front_left` selects
+one raw input for `SOURCCEY_H264_ENCODER`. Use the installed camera name.
+Raw capture increases USB traffic. Leave it unset on unverified hardware.
+The encoder can consume raw pixels directly, skipping an intermediate
+JPEG decode. Studio uses the same protocol in either mode.
 
 The selected feed keeps three original JPEG slots per second. Only
 supplemental preview slots can carry H.264. Every encoded entry has
@@ -193,6 +219,44 @@ The other ten were JPEGs. These are small local samples with different
 workloads. They do not establish a codec advantage or a production latency
 target. Before enabling a hardware encoder, compare bandwidth, CPU, frame
 age, command latency and recovery on the intended Kiosk and network.
+
+#### Direct input and congestion checks
+
+The standard Studio Rust suite includes
+`lag_reduces_the_wire_rates_then_restores_original_demand`. The loopback
+peer delays one acknowledgment by 95 ms and checks subsequent subscription
+requests and binary replies. In a local test, requested rates changed from
+15/5/5/5/5 to 10/4/4/4/4 FPS and then returned to the original values.
+The Kiosk still controls its actual encoder and publication cadence.
+
+For the direct input fixture, set both `KIOSK_AVC_FIXTURE=1` and
+`SOURCCEY_H264_RAW_CAMERA=front_left`. Remove the latter to compare
+JPEG input and remove both to measure plain JPEG. For faster host codec
+code while retaining the debug-only software encoder, build the Kiosk
+camera test executable in its robot directory with
+
+```sh
+cargo test --locked --test native_camera --no-run --config profile.test.package.sourccey-host.opt-level=3 --config profile.test.package.jpeg-encoder.opt-level=3 --config profile.test.package.zune-jpeg.opt-level=3 --config profile.test.package.zune-core.opt-level=3
+```
+
+The table shows one run per mode with five streams, 120 commands and
+the protocol 3 fixture running at the same time on Windows. Each run
+returned all 120 acknowledgments and 36 priority frames in three seconds.
+Both video runs delivered 26 H.264 frames and ten JPEGs on that feed.
+
+| Priority feed | Command round trip p95 (ms) | Capture to Rust reply p95 (ms) |
+| --- | ---: | ---: |
+| JPEG | 0.391 | 0.8 |
+| JPEG into software H.264 | 0.382 | 1.6 |
+| Packed YUYV into software H.264 | 0.411 | 2.5 |
+
+These synthetic sources use alternating solid colors and in-memory frames.
+Raw mode also produces original JPEGs for snapshots. The test excludes
+camera capture, USB, physical hardware encoding, Wi-Fi and display time.
+Retain MJPEG capture unless a measurement on the target equipment supports
+switching. To benchmark the browser separately, set `CAMERA_RENDER_BENCH=1`
+and run `bun run test:camera-renderer`. It measures JPEG decode through
+submission to the browser, excluding display refresh.
 
 To test the Rust observation reader against libzmq and the protocol 3 Python
 bindings, set `SOURCCEY_ROBOT_PYTHON` to an interpreter with pyzmq and

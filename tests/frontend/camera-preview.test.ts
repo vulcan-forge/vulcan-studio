@@ -98,6 +98,13 @@ test("native capture sequences advance even for repeated JPEG bytes", () => {
   }
   expect(parsePreview(packet(jpeg,false,{...event,clockErrorMs:-1}),"front").event?.clockErrorMs).toBeUndefined();
   expect(parsePreview(packet(jpeg),"front").event).toBeUndefined();
+  for(const sampleId of ["7","0009","18446744073709551616"]) {
+    expect(()=>parsePreview(packet(jpeg,false,{...event,sampleId}),"front",undefined,"8")).toThrow();
+  }
+  const changed = (networkFps: unknown) => parsePreview(packet(jpeg,false,{...event,networkFps}),
+    "front",undefined,"18446744073709551614").event?.networkFps;
+  for (const rate of [1,4,15]) expect(changed(rate)).toBe(rate);
+  for (const invalid of ["4",0,1.5,16,null]) expect(changed(invalid)).toBeUndefined();
 });
 
 test("the pacer accounts for transfer and decode without charging idle native waits", () => {
@@ -206,6 +213,8 @@ test("priority follows visibility without starving secondary cameras", () => {
 test("presentation skips expired and regressing frames even after successful decode", () => {
   expect(currentPreview(1,0,1499)).toBe(true);
   expect(currentPreview(1,0,1500)).toBe(false);
+  expect(currentPreview(1,0,1497,3)).toBe(false);
+  expect(currentPreview(1,0,1496,3)).toBe(true);
   expect(currentPreview(1,1.1,1200)).toBe(false);
   expect(currentPreview(NaN,0,1000)).toBe(false);
 });

@@ -1,8 +1,10 @@
 //! Per-worker, connector-bound Kiosk camera links. Only the validated
 //! observation lifecycle can install an endpoint. A webview cannot select one.
+mod congestion;
 mod wire;
 use super::robot_io::Payload;
 use base64::{engine::general_purpose::STANDARD, Engine};
+use congestion::{Congestion, Delay};
 use serde::{Serialize, Serializer};
 use serde_json::{json, Value};
 use std::{
@@ -43,6 +45,10 @@ impl Hub {
     // Control-plane notifications are sent on transitions and at most every
     // 150 ms otherwise. Retire the whole cache on epoch or identity change.
     pub fn report(&self, report: Value) {
+        self.report_with_control(report, Duration::ZERO);
+    }
+
+    pub fn report_with_control(&self, report: Value, control_delay: Duration) {
         let Some(ip) = report["ip"]
             .as_str()
             .and_then(|s| s.parse::<Ipv4Addr>().ok())
@@ -106,10 +112,15 @@ impl Hub {
                 feed.healthy = healthy;
                 if !healthy {
                     feed.demand = None;
+                    feed.network_fps = None;
                     feed.clear_images();
                 }
                 feed.signal.send_replace(());
             }
+        }
+        if !control_delay.is_zero() && state.feedback(Instant::now(), Delay::Control(control_delay))
+        {
+            link.wake.notify_one();
         }
         // Claim the already connected observation stream in idle mode.
         // A dashboard without visible tiles then receives no camera bytes.
@@ -151,12 +162,14 @@ struct State {
     retry: Instant,
     task: Option<tokio::task::AbortHandle>,
     feeds: [Feed; 5],
+    network: Congestion,
 }
 
 struct Feed {
     healthy: bool,
     demand: Option<(u8, Instant)>,
     h264: bool,
+    network_fps: Option<u8>,
     latest: Option<Frame>,
     original: Option<Frame>,
     spare: Option<Arc<Vec<u8>>>,
@@ -193,6 +206,18 @@ impl Feed {
 }
 
 impl State {
+    fn feedback(&mut self, now: Instant, delay: Delay) -> bool {
+        if !self.active
+            || !self
+                .feeds
+                .iter()
+                .any(|f| f.healthy && f.demand.is_some_and(|(_, until)| until > now))
+        {
+            return false;
+        }
+        self.network.observe(now, delay)
+    }
+
     fn delivery_stalled(&self) -> bool {
         let now = Instant::now();
         let mut requested = false;
@@ -216,7 +241,9 @@ impl State {
         if let Some(task) = self.task.take() {
             task.abort();
         }
+        self.network = Congestion::default();
         for f in &mut self.feeds {
+            f.network_fps = None;
             f.clear_images();
             f.signal.send_replace(());
         }
@@ -237,10 +264,12 @@ impl Link {
                 until: Instant::now(),
                 retry: Instant::now(),
                 task: None,
+                network: Congestion::default(),
                 feeds: std::array::from_fn(|_| Feed {
                     healthy: false,
                     demand: None,
                     h264: false,
+                    network_fps: None,
                     latest: None,
                     original: None,
                     spare: None,
@@ -282,10 +311,13 @@ impl Link {
         }
         let now = Instant::now();
         use std::fmt::Write;
+        let State { feeds, network, .. } = &mut *state;
+        // Select the encoder from the original targets. Capped ties must not
+        // steal the stream from the operator's highest-rate view.
         let mut video = None;
         let mut highest = 7;
-        let mut rates = String::with_capacity(96);
-        for (i, feed) in state.feeds.iter_mut().enumerate() {
+        for (i, feed) in feeds.iter_mut().enumerate() {
+            feed.network_fps = None;
             if let Some((rate, _)) = feed
                 .demand
                 .filter(|(_, until)| feed.healthy && now < *until)
@@ -294,16 +326,24 @@ impl Link {
                     highest = rate;
                     video = Some(i);
                 }
-                if !rates.is_empty() {
-                    rates.push(',');
-                }
-                write!(rates, "{}:{rate}", NAMES[i]).unwrap();
             } else {
                 feed.demand = None;
                 feed.clear_images();
             }
         }
+        let mut rates = String::with_capacity(96);
+        for (i, feed) in feeds.iter_mut().enumerate() {
+            if let Some((requested, _)) = feed.demand {
+                let rate = network.rate(requested, video == Some(i));
+                feed.network_fps = (rate < requested).then_some(rate);
+                if !rates.is_empty() {
+                    rates.push(',');
+                }
+                write!(rates, "{}:{rate}", NAMES[i]).unwrap();
+            }
+        }
         if rates.is_empty() {
+            *network = Congestion::default();
             rates.push('-');
         }
         Some((rates, video))
@@ -471,7 +511,7 @@ impl Link {
         let deadline = tokio::time::Instant::from_std(begin + Duration::from_millis(1200));
         loop {
             changed.borrow_and_update();
-            let frame = {
+            let (frame, network_fps) = {
                 let state = self.state.lock().unwrap();
                 if !state.live() {
                     return Err(CHANGED.into());
@@ -491,7 +531,7 @@ impl Link {
                     && (args["h264"] == true
                         || f.latest.as_ref().is_none_or(|v| v.previous_ms.is_none()));
                 let current = if use_latest { &f.latest } else { &f.original };
-                current
+                let frame = current
                     .as_ref()
                     .filter(|frame| {
                         state.active
@@ -499,10 +539,11 @@ impl Link {
                             && frame.captured.elapsed().as_secs_f64() * 1000. + frame.error_ms
                                 < 500.
                     })
-                    .cloned()
+                    .cloned();
+                (frame, f.network_fps)
             };
             if let Some(frame) = frame {
-                let reply = frame.reply(index, args, begin.elapsed());
+                let reply = frame.reply(index, args, begin.elapsed(), network_fps);
                 let state = self.state.lock().unwrap();
                 if !state.live()
                     || !state.active
@@ -551,6 +592,8 @@ struct PreviewHeader<'a> {
     previous_ms: Option<String>,
     clock_error_ms: f64,
     wait_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    network_fps: Option<u8>,
 }
 
 fn sample_text<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
@@ -558,7 +601,13 @@ fn sample_text<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Er
 }
 
 impl Frame {
-    fn reply(&self, index: usize, args: &Value, wait: Duration) -> Payload {
+    fn reply(
+        &self,
+        index: usize,
+        args: &Value,
+        wait: Duration,
+        network_fps: Option<u8>,
+    ) -> Payload {
         let observed_at = wall() - self.captured.elapsed().as_secs_f64();
         let mut text = [0; 32];
         let id: &str = self.id.simple().encode_lower(&mut text);
@@ -575,6 +624,7 @@ impl Frame {
                 previous_ms: self.previous_ms.map(|v| v.to_string()),
                 clock_error_ms: self.error_ms,
                 wait_ms: wait.as_secs_f64() * 1000.,
+                network_fps,
             };
             let mut body = Vec::with_capacity(384 + if unchanged { 0 } else { self.jpeg.len() });
             if !unchanged {

@@ -115,7 +115,7 @@ await page.addInitScript(({ frame,profile }) => {
         const header=new TextEncoder().encode(JSON.stringify({
           camera:args.camera,frameId,observedAt:Date.now()/1000-(state.expiredPreview?1:.025),unchanged,
           ...(native ? {eventDriven:true, sampleId:String(++state.sampleNumber),
-            waitMs:performance.now()-started, clockErrorMs:3} : {})
+            waitMs:performance.now()-started, clockErrorMs:3, networkFps:state.networkFps} : {})
         })+"\n");
         const jpeg=unchanged ? new Uint8Array() : Uint8Array.from(atob(frame),c=>c.charCodeAt(0));
         const packet=new Uint8Array(header.length+jpeg.length);
@@ -1026,10 +1026,22 @@ try {
         return transfer.call(this,bitmap);
       };
     }
-    Object.assign(state,{eventPreview:true,changing:true,sampleNumber:0,cameraBlits:0});
+    // Count direct presentation only. Activity sampling draws into a
+    // separate unattached 16x12 canvas.
+    const context2D = CanvasRenderingContext2D.prototype;
+    const draw = context2D.drawImage;
+    context2D.drawImage = function(...args) {
+      if (this.canvas.closest?.(".robot-camera-tile")) state.cameraBlits++;
+      return draw.apply(this,args);
+    };
+    Object.assign(state,{eventPreview:true,changing:true,sampleNumber:0,cameraBlits:0,networkFps:4});
   });
   await perfTable.getByText(/± 3 ms/).first().waitFor();
   await perfTable.getByText("Live",{exact:true}).first().waitFor();
+  const networkCap=perfTable.getByText("Network cap 4 FPS",{exact:true}).first();
+  await networkCap.waitFor();
+  await page.evaluate(()=>{delete window.__workspaceTest.networkFps;});
+  await networkCap.waitFor({state:"detached"});
   await page.evaluate(()=>{window.__workspaceTest.holdPreview=true;});
   await page.waitForFunction(()=>!!window.__workspaceTest.releasePreview);
   const waiting=await previews();
@@ -1044,7 +1056,7 @@ try {
   const goodImage=await camera.getAttribute("src");
   const goodBlits=await blits();
   if (await displayedCamera.evaluate(node=>node.tagName)==="CANVAS") {
-    assert(goodBlits>0,"accelerated tile received a bitmap");
+    assert(goodBlits>0,"camera tile received a decoded frame");
   } else {
     assert.match(goodImage,/^blob:/,"image fallback on unsupported graphics");
   }

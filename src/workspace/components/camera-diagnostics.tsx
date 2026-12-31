@@ -51,7 +51,7 @@ function PreviewStats({ robotId }: { robotId: string }) {
           <th scope="col">Repeats</th>
           <th scope="col">Skips</th>
           <th scope="col">Errors</th>
-          <th scope="col">Target FPS</th>
+          <th scope="col" title="Requested rate and any temporary network limit">Target FPS</th>
           <th scope="col">Renderer</th>
           <th scope="col">Recoveries</th>
         </tr></thead>
@@ -68,7 +68,10 @@ function PreviewStats({ robotId }: { robotId: string }) {
             <td>{row.repeats}</td>
             <td>{row.skipped}</td>
             <td className={row.errors ? styles.warning : undefined}>{row.errors}</td>
-            <td>{row.targetFps === undefined ? "—" : row.targetFps + " · " + row.activity}</td>
+            <td>
+              {row.targetFps === undefined ? "—" : row.targetFps + " · " + row.activity}
+              {row.networkFps !== undefined && <span className={styles.status}>Network cap {row.networkFps} FPS</span>}
+            </td>
             <td>{row.renderPath ?? "—"}</td>
             <td>{row.recoveries}</td>
           </tr>

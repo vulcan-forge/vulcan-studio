@@ -1,3 +1,4 @@
+mod congestion_loopback;
 use super::*;
 
 const BINDING: &str = "test-01:test-boot:sourccey-v1-p3-mirrored";
@@ -206,12 +207,15 @@ async fn kiosk_native_camera_loopback() {
             args["h264"] = json!(video);
             let mut count = 0;
             let mut coded = 0;
+            let mut payload_bytes = 0;
+            let mut coded_bytes = 0;
             let mut ages = Vec::new();
             let start = Instant::now();
             while start.elapsed() < Duration::from_secs(3) {
                 let (meta, body) = unpack(link.read(&args).await.unwrap());
                 assert_eq!(meta["camera"], name);
                 assert_eq!(meta["eventDriven"], true);
+                payload_bytes += body.len();
                 let sample = meta["sampleId"].as_str().unwrap().parse::<u64>().unwrap();
                 assert!(args["afterSample"].as_u64().is_none_or(|s| sample > s));
                 if let Some(reference) = meta["previousMs"].as_str() {
@@ -219,6 +223,7 @@ async fn kiosk_native_camera_loopback() {
                     assert!(reference.parse::<u64>().unwrap() < sample);
                     assert!(body.starts_with(&[0, 0, 0, 1]) || body.starts_with(&[0, 0, 1]));
                     coded += 1;
+                    coded_bytes += body.len();
                 } else if meta["unchanged"] == true {
                     assert!(body.is_empty());
                     assert_eq!(meta["frameId"], args["ifFrameId"]);
@@ -234,11 +239,11 @@ async fn kiosk_native_camera_loopback() {
             }
             if name == "front_left" && video {
                 assert!(coded > 0 && coded < count);
-                eprintln!("{coded}/{count} negotiated H.264 samples");
+                eprintln!("{coded}/{count} negotiated H.264 samples ({coded_bytes} AVC bytes)");
             }
             ages.sort_by(f64::total_cmp);
             eprintln!(
-                "{name}: {count} captures, p95 synthetic capture to Rust reply {:.1} ms",
+                "{name}: {count} captures, {payload_bytes} preview bytes, p95 synthetic capture to Rust reply {:.1} ms",
                 ages[(count * 95_usize).div_ceil(100) - 1]
             );
             assert!(count >= 8);

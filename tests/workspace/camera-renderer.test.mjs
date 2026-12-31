@@ -1,5 +1,6 @@
 // Run with node tests/workspace/camera-renderer.test.mjs. All requests are
-// intercepted locally. No robot, system camera, built export or server needed.
+// intercepted locally. Set CAMERA_RENDER_BENCH=1 for paired JPEG timings.
+// No robot, system camera, built export or server needed.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
@@ -19,9 +20,16 @@ try {
       ? {contentType:"text/javascript", body:moduleJs}
       : {contentType:"text/html", body:"<html></html>"}));
   await page.goto("http://localhost/");
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async benchmark => {
     const check = (ok, msg) => { if (!ok) throw Error(msg); };
     const canvas = () => document.createElement("canvas");
+    // A canvas already bound to a bitmap destination must retain the
+    // shared GL path (for example, across a renderer remount).
+    const bitmapCanvas = () => {
+      const target = canvas();
+      target.getContext("bitmaprenderer", {alpha:false});
+      return target;
+    };
     const fixture = async (width, height) => {
       const sample = canvas();
       sample.width = width; sample.height = height;
@@ -43,7 +51,7 @@ try {
     const unsupported=await import("/renderer.js?unsupported");
     const available=globalThis.OffscreenCanvas;
     globalThis.OffscreenCanvas=undefined;
-    check(await unsupported.previewRenderer(canvas()).draw(full,always)==="fallback","Missing image fallback");
+    check(await unsupported.previewRenderer(bitmapCanvas()).draw(full,always)==="fallback","Missing image fallback");
     globalThis.OffscreenCanvas=available;
 
     // Exercise real WebGL2, WebCodecs and bitmap transfers under headless
@@ -55,12 +63,67 @@ try {
       return name==="WEBGL_debug_renderer_info" ? null : ext.call(this,name);
     };
     const {previewRenderer}=await import("/renderer.js");
-    const left=canvas(), right=canvas();
+    const left=bitmapCanvas(), right=bitmapCanvas();
     const a=previewRenderer(left), b=previewRenderer(right);
     const draw=async (target, bytes) => check(await target.draw(bytes,always)==="shown","GPU upload failed");
+    const front=canvas(), direct=previewRenderer(front);
+    const canDirect=!!globalThis.ImageDecoder && !!globalThis.VideoFrame &&
+      typeof CanvasRenderingContext2D.prototype.isContextLost==="function";
+    if (canDirect) {
+      await draw(direct,full); checkPixels(front,320,240);
+      check(direct.path()==="Direct · WebCodecs" && !context,"Direct JPEG allocated GL resources");
+      let checked=0;
+      check(await direct.draw(small,()=>++checked===2)==="skipped","Expired during decode");
+      checkPixels(front,320,240);
+      const pending=direct.draw(small,always);
+      direct.pause();
+      check(await pending==="skipped" && !direct.requestVideo(12),"Paused frame escaped");
+      checkPixels(front,320,240);
+      const ctx=front.getContext("2d");
+      ctx.isContextLost=()=>true;
+      check(await direct.draw(small,always)==="fallback","Lost direct canvas ignored");
+      delete ctx.isContextLost;
+      await draw(direct,small); checkPixels(front,160,120);
+      await draw(direct,full);
+    }
     await draw(a,full); checkPixels(left,320,240);
     const renderer=ext.call(context,"WEBGL_debug_renderer_info");
     const driver=renderer?context.getParameter(renderer.UNMASKED_RENDERER_WEBGL):"unreported";
+    // Measure decode through browser submission. This excludes actual
+    // display time. Alternate order so both paths see comparable load.
+    let submissionMs;
+    if (benchmark && canDirect) {
+      const source=canvas(); source.width=320; source.height=240;
+      const ctx=source.getContext("2d"), noise=ctx.createImageData(320,240);
+      let seed=80278;
+      for (let i=0; i<noise.data.length; i++) {
+        seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+        noise.data[i]=i%4===3 ? 255 : seed>>>24;
+      }
+      ctx.putImageData(noise,0,0);
+      const jpeg = await (await new Promise(done=>source.toBlob(done,"image/jpeg",0.7))).arrayBuffer();
+      const timings = {webgl:[],direct:[]};
+      const paths = {webgl:a,direct};
+      for (let i=0; i<240; i++) {
+        for (const kind of i%2 ? ["webgl","direct"] : ["direct","webgl"]) {
+          const packet=new Uint8Array(jpeg.slice(0));
+          const start=performance.now();
+          const status=await paths[kind].draw(packet,always,undefined,true);
+          const elapsed=performance.now()-start;
+          check(status==="shown","Benchmark lost a frame");
+          if (i>=40) timings[kind].push(elapsed);
+        }
+        if (i%2===0) await new Promise(requestAnimationFrame);
+      }
+      submissionMs = {};
+      for (const [key,values] of Object.entries(timings)) {
+        values.sort((a,b)=>a-b);
+        submissionMs[key]={samples:values.length,median:values[99],p95:values[189],
+          mean:values.reduce((a,b)=>a+b)/values.length};
+      }
+      await draw(a,full);
+      await draw(direct,full);
+    }
     let avc="unsupported";
     if (typeof VideoDecoder !== "undefined" && typeof VideoEncoder !== "undefined") {
       const config={codec:"avc1.42E01F",width:320,height:240,latencyMode:"realtime",
@@ -86,19 +149,30 @@ try {
         }
         await enc.flush(); enc.close();
         check(packets.length===3 && packets[0].key && packets[2].key,"Missing test IDR");
-        a.requestVideo(12);
-        for(let i=0;i<50 && !a.requestVideo(12);i++)await new Promise(r=>setTimeout(r,10));
-        check(a.requestVideo(12),"Hardware capability ignored");
-        const coded=async(i,previousMs)=>a.draw(packets[i].bytes,always,undefined,true,
-          {sampleId:String(i+1),previousMs});
-        check(await coded(0,"0")==="shown" && a.path()==="WebGL · H.264","IDR failed");
-        checkPixels(left,320,240);
-        check(await coded(1,packets[1].key?"0":"1")==="shown","Second sample failed");
-        check(await coded(1,"9")==="retry","Missing reference was decoded");
-        check(await coded(2,"0")==="shown","Resync failed");
-        checkPixels(left,320,240);
-        check(!a.requestVideo(4),"Quiet tile retained coded demand");
-        await draw(a,full);
+        const targets = [[a,left,"WebGL"]];
+        if (canDirect) targets.push([direct,front,"Direct"]);
+        for (const [target,output,kind] of targets) {
+          target.requestVideo(12);
+          for(let i=0;i<50 && !target.requestVideo(12);i++)await new Promise(r=>setTimeout(r,10));
+          check(target.requestVideo(12),"Hardware capability ignored");
+          const coded=async(i,previousMs)=>{
+            const bytes=packets[i].bytes;
+            // Match the IPC subview. Trailing metadata must stay outside the access unit.
+            const packet=new Uint8Array(bytes.length+64);
+            packet.set(bytes);
+            packet.fill(0xff,bytes.length);
+            return target.draw(packet.subarray(0,bytes.length),always,undefined,true,
+              {sampleId:String(i+1),previousMs});
+          };
+          check(await coded(0,"0")==="shown" && target.path()===kind+" · H.264","IDR failed");
+          checkPixels(output,320,240);
+          check(await coded(1,packets[1].key?"0":"1")==="shown","Second sample failed");
+          check(await coded(1,"9")==="retry","Missing reference was decoded");
+          check(await coded(2,"0")==="shown","Resync failed");
+          checkPixels(output,320,240);
+          check(!target.requestVideo(4),"Quiet tile retained coded demand");
+          await draw(target,full);
+        }
         avc="decoded";
       }
     }
@@ -131,7 +205,7 @@ try {
     await draw(b,small); checkPixels(right,160,120);
     globalThis.ImageDecoder=decode;
     if(decode){
-      const bad=previewRenderer(canvas());
+      const bad=previewRenderer(bitmapCanvas());
       const broken=Uint8Array.of(255,216,0,255,217);
       check(await bad.draw(broken,always,undefined,true)==="retry","Detached corrupt frame was reused");
       await draw(bad,small);
@@ -147,8 +221,9 @@ try {
     await draw(a,small); checkPixels(left,160,120);
     a.pause();
     check(context.isContextLost(),"Last tile did not release GPU context");
-    return {driver, decoder:!!decode,avc};
-  });
+    direct.pause();
+    return {driver, decoder:!!decode, direct:canDirect, avc, submissionMs};
+  }, process.env.CAMERA_RENDER_BENCH==="1");
   assert.deepEqual(errors,[]);
   console.log("PASS camera upload, orientation, downscaling, skips, pause, resume and fallback",result);
 } finally {

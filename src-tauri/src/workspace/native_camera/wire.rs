@@ -1,5 +1,5 @@
 //! Camera-only Kiosk protocol. The peer never supplies a route or command.
-use super::{Link, NAMES};
+use super::{Delay, Link, NAMES};
 use serde::Deserialize;
 use std::{
     io::{self, ErrorKind},
@@ -231,7 +231,8 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
             return Err(invalid());
         }
         last_host_time = h.sent_ms;
-        if h.nonce > last_ack {
+        let renewed = h.nonce > last_ack;
+        if renewed {
             let sample = Anchor::measure(sent, h.received, h.received_ms, h.sent_ms)?;
             if anchor.is_none_or(|a| {
                 a.error_ms > sample.error_ms || a.local.elapsed() >= Duration::from_secs(3)
@@ -244,6 +245,28 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
         }
         let reference = anchor.ok_or_else(invalid)?;
         let now = Instant::now();
+        // Exclude capture, encoding and remote work. A batch's send stamp
+        // reveals queued bytes as well as slow bodies. Only count delay
+        // outside the anchor uncertainty or directly observed on the body.
+        let pressure = if renewed {
+            let peer = Duration::from_millis(h.sent_ms - h.received_ms);
+            Delay::Renewal(
+                h.received
+                    .saturating_duration_since(sent)
+                    .saturating_sub(peer),
+            )
+        } else {
+            let remote = Duration::from_millis(h.sent_ms.saturating_sub(reference.remote_ms));
+            let error = Duration::from_secs_f64(reference.error_ms / 1000.);
+            let transit = now
+                .saturating_duration_since(reference.local)
+                .saturating_sub(remote)
+                .saturating_sub(error);
+            Delay::Delivery(transit.max(now.saturating_duration_since(h.received)))
+        };
+        if link.state.lock().unwrap().feedback(now, pressure) {
+            link.wake.notify_one();
+        }
         for (index, image) in h.images.into_iter().enumerate() {
             let Some(image) = image else { continue };
             if image.previous_ms.is_some() && active_video != Some(index) {
@@ -427,7 +450,7 @@ mod tests {
                 }
                 link.publish(i, tick as u64, Instant::now(), 1., false, image.jpeg);
                 let frame = link.state.lock().unwrap().feeds[i].latest.clone().unwrap();
-                let Payload::Preview(body) = frame.reply(i, &args, Duration::ZERO) else {
+                let Payload::Preview(body) = frame.reply(i, &args, Duration::ZERO, None) else {
                     panic!()
                 };
                 std::hint::black_box(body);

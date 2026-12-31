@@ -9,7 +9,10 @@ use std::{
     collections::VecDeque,
     io,
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -46,6 +49,7 @@ pub(super) struct Control {
     normal: mpsc::Sender<Request>,
     urgent: mpsc::Sender<Request>,
     cancel: Arc<Notify>,
+    network_peak_us: Arc<AtomicU32>,
 }
 
 impl Control {
@@ -57,10 +61,12 @@ impl Control {
             urgent,
             state: Arc::default(),
             cancel: Arc::default(),
+            network_peak_us: Arc::default(),
         };
         let mut actor = Actor {
             state: control.state.clone(),
             cancel: control.cancel.clone(),
+            network_peak_us: control.network_peak_us.clone(),
             inbox,
             priority,
             binding,
@@ -77,6 +83,12 @@ impl Control {
             state.motion = None;
         });
         control
+    }
+
+    // Read once per existing camera health report. No camera locks, IPC
+    // or additional timers on the command path, including lease renewals.
+    pub(super) fn take_network_peak(&self) -> Duration {
+        Duration::from_micros(self.network_peak_us.swap(0, Ordering::Relaxed) as u64)
     }
 
     pub(super) fn ready(&self) -> bool {
@@ -177,6 +189,7 @@ struct Pending {
 struct Actor {
     state: Arc<Mutex<State>>,
     cancel: Arc<Notify>,
+    network_peak_us: Arc<AtomicU32>,
     inbox: mpsc::Receiver<Request>,
     priority: mpsc::Receiver<Request>,
     binding: String,
@@ -346,9 +359,17 @@ impl Actor {
 
     fn receipt(&mut self, ack: [u8; 13]) -> io::Result<()> {
         let pending = self.pending.pop_front().ok_or(io::ErrorKind::InvalidData)?;
-        if ack[0] > 1 || pending.sent.elapsed() >= ACK_LIMIT {
+        let elapsed = pending.sent.elapsed();
+        if ack[0] > 1 || elapsed >= ACK_LIMIT {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        let dispatch = u32::from_be_bytes(ack[9..].try_into().unwrap());
+        // ACK_LIMIT bounds elapsed to 150,000 microseconds. A negative
+        // residual from clock granularity cannot signal congestion.
+        self.network_peak_us.fetch_max(
+            (elapsed.as_micros() as u32).saturating_sub(dispatch),
+            Ordering::Relaxed,
+        );
         if ack[0] == 0 {
             self.motion.revoke();
             self.publish();
@@ -359,9 +380,8 @@ impl Actor {
             }
         } else if let Some((reply, mut value)) = pending.reply {
             let received = u64::from_be_bytes(ack[1..9].try_into().unwrap());
-            let dispatch = u32::from_be_bytes(ack[9..].try_into().unwrap());
             value["controlReceipt"] = json!({"receivedMs":received,"hostDispatchMs":f64::from(dispatch)/1000.,
-                "wireRoundTripMs":pending.sent.elapsed().as_secs_f64()*1000.});
+                "wireRoundTripMs":elapsed.as_secs_f64()*1000.});
             let _ = reply.send(Ok(value));
         }
         Ok(())

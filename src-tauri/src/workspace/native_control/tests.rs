@@ -288,3 +288,30 @@ async fn stale_submitted_intent_rejected_and_revocation_latched() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn congestion_signal_excludes_owner_time_and_stays_on_its_epoch() {
+    let (control, mut peer) = fixture().await;
+    let (sibling, _other) = fixture().await;
+    let sender = control.clone();
+    let command =
+        tokio::spawn(async move { sender.command(&json!({"operation":"stop"})).await.unwrap() });
+    read_packet(&mut peer).await;
+    tokio::time::sleep(Duration::from_millis(12)).await;
+    let mut ack = [0; 13];
+    ack[0] = 1;
+    ack[8] = 1;
+    ack[9..].copy_from_slice(&10_000u32.to_be_bytes());
+    peer.write_all(&ack).await.unwrap();
+    let result = command.await.unwrap();
+    let elapsed = result["controlReceipt"]["wireRoundTripMs"]
+        .as_f64()
+        .unwrap();
+    let peak_ms = control.take_network_peak().as_secs_f64() * 1000.;
+    assert!(peak_ms > 0.);
+    assert!((elapsed - 10. - peak_ms).abs() < 0.0011);
+    assert_eq!(control.take_network_peak(), Duration::ZERO);
+    assert_eq!(sibling.take_network_peak(), Duration::ZERO);
+    control.close();
+    sibling.close();
+}

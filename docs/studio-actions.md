@@ -82,7 +82,7 @@ image can return `unchanged: true` with a new observation time and no JPEG.
 Discard the ID on errors or when the image is no longer available. This
 optimization does not apply to image-only grants or saved snapshots.
 
-The desktop owner's live preview carries the JPEG as binary data. The
+The desktop owner’s live preview carries JPEG or H.264 as binary data. The
 registry still returns base64 for tool calls, still photos and approved
 snapshots. The binary channel is unavailable to agents and uses the same
 camera schema, connected robot and freshness checks.
@@ -105,7 +105,7 @@ cameras-only view. When multiple tiles are visible, quiet unpinned views
 can drop to 2 FPS to free capacity for active views. Hidden tiles stop
 requesting previews. This changes preview scheduling only.
 
-With a compatible Kiosk, the desktop receives JPEGs in Rust over TCP 5559.
+With a compatible Kiosk, Rust receives camera data over TCP 5559.
 The existing observation channel still supplies identity, motor state and
 camera health. Each visible tile has one pending read. When its frame budget
 allows, that read returns the newest capture. A new sample with identical
@@ -113,7 +113,10 @@ pixels can advance the clock without sending a second JPEG to the webview.
 After demand expires, the native connection stays open with JPEGs paused.
 A still request can wake the stream independently of the camera grid.
 
-The Camera performance panel reports local traffic, decode timing and
+Studio uses existing acknowledgment timings to reduce the requested
+preview rates for a congested robot. This changes no control deadlines,
+permissions or photo requirements. The Camera performance panel reports
+per-feed network caps, local traffic, rendering path, decode timing and
 estimated capture-to-display latency. Tile health, renderer and retry
 counts stay in the local view. Agents can read sensor health through
 `get_robot_observations` but cannot inspect a viewer’s pixels or drive

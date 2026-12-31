@@ -228,10 +228,11 @@ impl Link {
             .zip(flags)
             .filter_map(|(name, ok)| ok.then_some(name))
             .collect();
-        self.cameras.report(
+        self.cameras.report_with_control(
             json!({"ip":self.ip,"epoch":live.epoch,"binding":self.binding,
             "healthy":healthy,"active":active,
             "observed":wall()-live.sample.at.elapsed().as_secs_f64()}),
+            live.control.take_network_peak(),
         );
     }
 

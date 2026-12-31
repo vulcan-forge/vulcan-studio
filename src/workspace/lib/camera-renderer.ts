@@ -1,5 +1,5 @@
-// One WebGL context per window. Each tile owns just its last presented
-// bitmap, and holds at most one decoded frame during an asynchronous read.
+// The compatibility path shares one WebGL context across all visible tiles.
+// Native WebCodecs surfaces present directly without allocating this context.
 // No renderer, GPU query or codec is initialized during Studio startup.
 function createSurface() {
   if (typeof OffscreenCanvas === "undefined") return;
@@ -60,7 +60,7 @@ function createSurface() {
 let shared: ReturnType<typeof createSurface>;
 let unavailable = false;
 
-// Video is negotiated only after a working WebGL JPEG and an affirmative
+// Video is negotiated only after a working JPEG surface and an affirmative
 // platform capability check. Annex B keeps the SPS and PPS with each IDR.
 const avcConfig: VideoDecoderConfig = {
   codec: "avc1.42E01F", codedWidth:320, codedHeight:240,
@@ -99,7 +99,7 @@ function videoStream() {
       }
       return supported;
     },
-    async decode(bytes: Uint8Array<ArrayBuffer>, sample: VideoSample) {
+    async decode(bytes: Uint8Array<ArrayBuffer>, sample: VideoSample, owned: boolean) {
       const key = sample.previousMs === "0";
       if (!key && sample.previousMs !== previous) return;
       try {
@@ -115,8 +115,13 @@ function videoStream() {
           codec = active;
           active.configure(avcConfig);
         }
-        const chunk = new EncodedVideoChunk({type:key ? "key" : "delta",
-          timestamp:Number(sample.sampleId)*1000, data:bytes});
+        // IPC buffers are disposable and begin at offset zero. Browsers
+        // without chunk transfer support ignore the optional transfer list.
+        const input: EncodedVideoChunkInit & {transfer?: ArrayBuffer[]} = {
+          type:key ? "key" : "delta", timestamp:Math.round(performance.now()*1000), data:bytes,
+        };
+        if (owned && bytes.byteOffset === 0) input.transfer = [bytes.buffer];
+        const chunk = new EncodedVideoChunk(input);
         const active = codec;
         const frame = await new Promise<VideoFrame | undefined>((resolve, reject) => {
           const timer = setTimeout(() => pending?.(), 180);
@@ -143,7 +148,10 @@ function videoStream() {
 // A failed capability check or context loss falls back to the normal image
 // path. WebCodecs selects the platform JPEG decoder, which may run on CPU.
 export function previewRenderer(canvas: HTMLCanvasElement) {
+  let direct: CanvasRenderingContext2D | null = null;
   let destination: ImageBitmapRenderingContext | null = null;
+  let active = false;
+  let generation = 0;
   let surface: typeof shared;
   let decoder: ImageDecoder | undefined;
   let retryAt = 0;
@@ -152,6 +160,8 @@ export function previewRenderer(canvas: HTMLCanvasElement) {
   const video = videoStream();
 
   function pause() {
+    active = false;
+    generation++;
     video.close();
     decoder?.close();
     decoder = undefined;
@@ -166,7 +176,7 @@ export function previewRenderer(canvas: HTMLCanvasElement) {
     pause,
     path: () => path,
     requestVideo(rate: number) {
-      if (rate < 8 || !surface) {
+      if (rate < 8 || !active) {
         video.close();
         return false;
       }
@@ -175,24 +185,38 @@ export function previewRenderer(canvas: HTMLCanvasElement) {
     async draw(bytes: Uint8Array<ArrayBuffer>, obsolete: () => boolean,
                sample?: (frame: CanvasImageSource) => void, owned = false, coded?: VideoSample):
                Promise<"shown" | "skipped" | "fallback" | "retry"> {
+      if (obsolete()) return "skipped";
       path = "Image";
-      if (performance.now() < retryAt || unavailable) return coded ? "retry" : "fallback";
+      if (performance.now() < retryAt) return coded ? "retry" : "fallback";
+      const issued = generation;
+      const cancelled = () => issued !== generation || obsolete();
       let frame: VideoFrame | ImageBitmap | undefined;
       try {
-        destination ??= canvas.getContext("bitmaprenderer", {alpha:false});
-        if (!destination) throw Error("Bitmap presentation unavailable");
-        if (!surface) {
+        // Keep synchronization and opaque native resolution. A write-only
+        // canvas lets the browser composite a VideoFrame directly without
+        // our own RGBA texture upload, framebuffer blit or bitmap transfer.
+        if (!direct && !destination && typeof ImageDecoder !== "undefined" &&
+            typeof VideoFrame !== "undefined" && typeof CanvasRenderingContext2D !== "undefined" &&
+            typeof CanvasRenderingContext2D.prototype.isContextLost === "function") {
+          direct = canvas.getContext("2d", {alpha:false, willReadFrequently:false});
+        }
+        if (direct) {
+          if (direct.isContextLost()) return coded ? "retry" : "fallback";
+        } else if (!surface) {
+          if (unavailable) return coded ? "retry" : "fallback";
+          destination ??= canvas.getContext("bitmaprenderer", {alpha:false});
+          if (!destination) throw Error("Bitmap presentation unavailable");
           shared ??= createSurface();
           if (!shared) {
             unavailable = true;
-            return "fallback";
+            return coded ? "retry" : "fallback";
           }
           surface = shared;
           surface.users++;
         }
         if (coded) {
-          frame = await video.decode(bytes, coded);
-          if (!frame) return !surface || obsolete() ? "skipped" : "retry";
+          frame = await video.decode(bytes, coded, owned);
+          if (!frame) return cancelled() ? "skipped" : "retry";
         } else if (!bitmapOnly && typeof ImageDecoder !== "undefined") {
           try {
             // Only the live IPC packet is disposable. Preserve the JPEG
@@ -201,7 +225,7 @@ export function previewRenderer(canvas: HTMLCanvasElement) {
               transfer: owned && bytes.byteOffset === 0 ? [bytes.buffer] : undefined});
             frame = (await decoder.decode()).image;
           } catch {
-            if (!surface || obsolete()) return "skipped";
+            if (cancelled()) return "skipped";
             decoder?.close();
             decoder = undefined;
             bitmapOnly = true;
@@ -211,21 +235,35 @@ export function previewRenderer(canvas: HTMLCanvasElement) {
         if (!frame) {
           frame = await createImageBitmap(new Blob([bytes], {type:"image/jpeg"}));
         }
-        if (!surface || obsolete()) return "skipped";
+        if (cancelled()) return "skipped";
+        const kind = coded ? "H.264" : decoder ? "WebCodecs" : "Bitmap";
+        if (direct) {
+          const w = "displayWidth" in frame ? frame.displayWidth : frame.width;
+          const h = "displayHeight" in frame ? frame.displayHeight : frame.height;
+          if (!w || !h || w * h > 4096 * 2160 || direct.isContextLost())
+            throw Error("Unavailable camera canvas");
+          if (canvas.width !== w) canvas.width = w;
+          if (canvas.height !== h) canvas.height = h;
+          direct.drawImage(frame, 0, 0);
+          path = "Direct · " + kind;
+        } else if (surface && destination) {
+          const bitmap = surface.render(frame);
+          try {
+            if (cancelled()) return "skipped";
+            if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
+            if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
+            destination.transferFromImageBitmap(bitmap);
+            path = "WebGL · " + kind;
+          } finally {
+            bitmap.close();
+          }
+        } else return "skipped";
+        active = true;
+        // Scene analysis never reads back the presentation canvas.
         sample?.(frame);
-        const bitmap = surface.render(frame);
-        try {
-          if (obsolete()) return "skipped";
-          if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
-          if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
-          destination.transferFromImageBitmap(bitmap);
-          path = coded ? "WebGL · H.264" : decoder ? "WebGL · WebCodecs" : "WebGL · Bitmap";
-          return "shown";
-        } finally {
-          bitmap.close();
-        }
+        return "shown";
       } catch {
-        if (obsolete()) return "skipped";
+        if (cancelled()) return "skipped";
         retryAt = performance.now() + 10000;
         pause();
         // A context loss after transfer cannot reuse the detached JPEG.

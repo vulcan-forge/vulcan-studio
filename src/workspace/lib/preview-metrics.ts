@@ -10,6 +10,7 @@ type Feed = {
   renderPath?: string;
   activity?: string;
   targetFps?: number;
+  networkFps?: number;
   failures: number;
   recoveries: number;
   current: Counts;
@@ -25,7 +26,7 @@ export function monitorPreview(robot: string, name: string) {
   let closed = false;
   return {
     record(outcome: Outcome, elapsedMs: number, bytes = 0, observedAt?: number,
-           renderPath?: string, activity?: string, targetFps?: number) {
+           renderPath?: string, activity?: string, targetFps?: number, networkFps?: number) {
       if (!observers.size || closed) return;
       for (const observer of observers) {
         if (observer.robot !== robot) continue;
@@ -46,6 +47,10 @@ export function monitorPreview(robot: string, name: string) {
           feed.renderPath = renderPath;
           feed.activity = activity;
           feed.targetFps = targetFps;
+          // A normal sample clears the last restriction immediately, even
+          // when the picture is unchanged. Other feeds have separate leases.
+          feed.networkFps = targetFps !== undefined && networkFps !== undefined &&
+            Number.isInteger(networkFps) && networkFps > 0 && networkFps < targetFps ? networkFps : undefined;
         }
       }
     },
@@ -112,6 +117,7 @@ export function observePreviews(robot: string, started = performance.now()) {
           renderPath: feed.renderPath,
           activity: feed.activity,
           targetFps: feed.targetFps,
+          networkFps: feed.networkFps,
           fps: total.shown * 1000 / ms,
           kibPerSecond: total.bytes * 1000 / (1024 * ms),
           meanMs: total.shown ? total.elapsedMs / total.shown : null,

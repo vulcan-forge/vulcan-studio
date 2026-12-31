@@ -126,14 +126,21 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
           const hidden = issued !== generation || !ready();
           // Browser fallback timestamps can be on a different machine.
           if (!hidden && (still || (!data.frameId && performance.now()-start < 500) ||
-              (data.frameId && currentPreview(data.observedAt, lastShown, Date.now())))) return false;
+              (data.frameId && currentPreview(data.observedAt, lastShown, Date.now(), data.event?.clockErrorMs)))) return false;
           const elapsed = previewLoadMs(performance.now()-start, data.event?.waitMs);
           if (!hidden) {
             stats?.record("skipped", elapsed, bytes);
             setFailed(true);
             frameId = undefined;
             pace.resetScene();
-            delay = backoff();
+            // An expired capture can be superseded immediately. Keep the
+            // cursor so Rust waits for a different sample instead of polling.
+            if (data.event && retry === 250) {
+              cursor = {afterSample:data.event.sampleId, minIntervalMs:0};
+              retry = 500;
+            } else {
+              delay = backoff();
+            }
           }
           return true;
         };
@@ -195,7 +202,7 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
         const elapsed = previewLoadMs(performance.now() - start, data.event?.waitMs);
         if (stats?.measuring()) {
           stats.record(unchanged ? "unchanged" : "shown", elapsed, bytes, data.observedAt,
-            renderPath, pace.activity(), pace.targetFps());
+            renderPath, pace.activity(), pace.targetFps(), data.event?.networkFps);
         }
         if (!unchanged) markPaint(data.observedAt, data.event?.clockErrorMs);
         lastShown = data.observedAt;
@@ -263,6 +270,15 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
       resume();
     }) : null;
     observer?.observe(tile.current);
+    // A restored 2D surface has no pixels. Invalidate the conditional
+    // read, including a repeat that was already in flight during loss.
+    const invalidate = () => {
+      if (screen.hidden) return;
+      frameId = undefined;
+      resume();
+    };
+    screen.addEventListener("contextlost", invalidate);
+    screen.addEventListener("contextrestored", invalidate);
     document.addEventListener("visibilitychange", resume);
     if (!observer) resume();
     return () => {
@@ -274,6 +290,8 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
       stats?.close();
       pace.visible(false);
       observer?.disconnect();
+      screen.removeEventListener("contextlost", invalidate);
+      screen.removeEventListener("contextrestored", invalidate);
       document.removeEventListener("visibilitychange", resume);
     };
   }, [id, name, active, still, pace]);

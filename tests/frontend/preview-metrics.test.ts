@@ -13,14 +13,14 @@ test("rates use measured time, while repeats refresh age without inflating displ
     feed.record("error", 400);
     expect(panel.sample(2100, 102200)).toEqual([{
       name: "front", fps: 1, kibPerSecond: 2, meanMs: 20, health: "Retrying", recoveries: 0,
-      renderPath: undefined, activity: undefined, targetFps: undefined,
+      renderPath: undefined, activity: undefined, targetFps: undefined, networkFps: undefined,
       p95Ms: null, clockErrorMs: null, ageMs: 200, repeats: 1, skipped: 1, errors: 1,
     }]);
     expect(panel.sample(2600, 102700)[0]?.fps).toBeCloseTo(0.8);
     for (let i = 1; i < 5; i++) panel.sample(2600 + i * 1000, 102700 + i * 1000);
     expect(panel.sample(7600, 107700)[0]).toEqual({
       name: "front", fps: 0, kibPerSecond: 0, meanMs: null, health: "Retrying", recoveries: 0,
-      renderPath: undefined, activity: undefined, targetFps: undefined,
+      renderPath: undefined, activity: undefined, targetFps: undefined, networkFps: undefined,
       p95Ms: null, clockErrorMs: null, ageMs: 5700, repeats: 0, skipped: 0, errors: 0,
     });
   } finally {
@@ -43,7 +43,7 @@ test("same-name feeds stay isolated across robots, replacements and panel lifeti
     next.record("error", 0);
     expect(panel.sample(2000, 101000)).toEqual([{
       name: "wrist", fps: 0, kibPerSecond: 0, meanMs: null, health: "Retrying", recoveries: 0,
-      renderPath: undefined, activity: undefined, targetFps: undefined,
+      renderPath: undefined, activity: undefined, targetFps: undefined, networkFps: undefined,
       p95Ms: null, clockErrorMs: null, ageMs: null, repeats: 0, skipped: 0, errors: 1,
     }]);
     panel.close();
@@ -102,6 +102,29 @@ test("stream health distinguishes quiet captures, delivery gaps, retries and sus
     feed.suspend();
     expect(panel.sample(5000)).toEqual([]);
   } finally {feed.close();panel.close();}
+});
+
+test("network caps stay per feed and clear on recovery even when the image is unchanged", () => {
+  const panel = observePreviews("A", 0);
+  const left = monitorPreview("A", "left");
+  const right = monitorPreview("A", "right");
+  try {
+    left.record("shown", 5, 128, 1, "Image", "Pinned", 12, 8);
+    right.record("shown", 1, 64, 1, "Image", "Normal", 3);
+    const [a,b] = panel.sample(1000, 1000);
+    expect(a).toMatchObject({health:"Live", targetFps:12, networkFps:8});
+    expect(b?.networkFps).toBeUndefined();
+    left.record("unchanged", 1, 0, 2, "Image", "Pinned", 12);
+    expect(panel.sample(2000, 2000)[0]?.networkFps).toBeUndefined();
+    for (const cap of [0, 2.1, NaN, 12, 14]) {
+      left.record("shown", 5, 128, 3, "Image", "Pinned", 12, cap);
+      expect(panel.sample(3000, 3000)[0]?.networkFps).toBeUndefined();
+    }
+  } finally {
+    left.close();
+    right.close();
+    panel.close();
+  }
 });
 
 // Optional repeatable CPU benchmark, with one snapshot per simulated second.

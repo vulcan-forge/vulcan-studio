@@ -6,7 +6,7 @@ export type PreviewCursor = { afterSample: string; minIntervalMs: number };
 
 type Preview = {
   // Only a native binary response can opt into the next-sample wait.
-  event?: { sampleId: string; waitMs: number; clockErrorMs?: number };
+  event?: { sampleId: string; waitMs: number; clockErrorMs?: number; networkFps?: number };
   observedAt: number;
   frameId?: string;
   unchanged?: boolean;
@@ -16,6 +16,15 @@ type Preview = {
 };
 
 const decoder = new TextDecoder();
+// Cursor values are canonical u64 decimal strings. Avoid precision loss
+// beyond 2^53 without allocating two BigInts on every frame.
+function validId(value: unknown): value is string {
+  return typeof value === "string" && /^(0|[1-9][0-9]{0,19})$/.test(value) &&
+    (value.length < 20 || value <= "18446744073709551615");
+}
+function newer(id: string, after: string) {
+  return id.length === after.length ? id > after : id.length > after.length;
+}
 export function parsePreview(packet: ArrayBuffer, camera: string, known?: string, afterSample?: string): Preview {
   const bytes = new Uint8Array(packet);
   // Current desktop replies place metadata after the JPEG to let the
@@ -37,17 +46,18 @@ export function parsePreview(packet: ArrayBuffer, camera: string, known?: string
   if (info.eventDriven === true) {
     // An identical JPEG may represent a new capture. Advance by capture
     // sequence, independently of whether another decode is needed.
-    if (typeof info.sampleId !== "string" || !/^[0-9]{1,20}$/.test(info.sampleId) ||
-        info.sampleId === afterSample || !Number.isFinite(info.waitMs) || info.waitMs < 0)
+    if (!validId(info.sampleId) || (afterSample !== undefined && !newer(info.sampleId, afterSample)) ||
+        !Number.isFinite(info.waitMs) || info.waitMs < 0)
       throw new Error("Invalid camera sample.");
     metadata.event = {sampleId: info.sampleId, waitMs: info.waitMs};
     if (Number.isFinite(info.clockErrorMs) && info.clockErrorMs >= 0)
       metadata.event.clockErrorMs = info.clockErrorMs;
+    if (Number.isInteger(info.networkFps) && info.networkFps >= 1 && info.networkFps <= 15)
+      metadata.event.networkFps = info.networkFps;
   }
   if (annexB || info.previousMs !== undefined) {
     if (!annexB || !metadata.event || info.unchanged || frame.length < 5 || frame.length > 262144 ||
-        typeof info.previousMs !== "string" || !/^[0-9]{1,20}$/.test(info.previousMs) ||
-        BigInt(info.previousMs) >= BigInt(metadata.event.sampleId))
+        !validId(info.previousMs) || !newer(metadata.event.sampleId, info.previousMs))
       throw new Error("Invalid H.264 preview.");
     return {...metadata, video: {bytes:frame, sampleId:metadata.event.sampleId, previousMs:info.previousMs}};
   }
@@ -98,9 +108,9 @@ export function previewLoadMs(elapsedMs: number, waitMs = 0) {
 
 // Native observation times use the desktop clock. Re-check at
 // presentation, since a frame can expire while in IPC or being decoded.
-export function currentPreview(observedAt: number, lastShown: number, nowMs: number) {
+export function currentPreview(observedAt: number, lastShown: number, nowMs: number, clockErrorMs = 0) {
   const age = nowMs - observedAt * 1000;
-  return Number.isFinite(age) && age >= -50 && age < 500 && observedAt >= lastShown;
+  return Number.isFinite(age) && age >= -50 && clockErrorMs >= 0 && age + clockErrorMs < 500 && observedAt >= lastShown;
 }
 
 // Divide the existing frame and byte budgets only among visible live feeds.

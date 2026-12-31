@@ -135,17 +135,24 @@ views can use the freed capacity. A detected change returns the view to
 normal allocation. Pin a camera when small or brief movements matter.
 This heuristic can miss subtle motion. It never controls robot actions.
 
-On compatible WebViews, live binary previews from both older and newer
-Kiosks use WebCodecs and a shared WebGL 2 surface. The platform may decode
-JPEGs on the CPU. Studio can use bitmap decoding or the standard image
-viewer on failure. Pausing the last feed releases the shared GPU resources.
+If a network delay starts to affect control or camera delivery, Studio
+reduces the preview rates for that robot. It gives the high-rate camera
+priority and raises rates gradually after the link recovers. Look for
+**Network cap** under **Target FPS**. The cap is a request to Kiosk.
+The actual display rate also depends on the camera, the scene and the
+desktop. A still photo still requires an original image.
 
-With a compatible Kiosk configured for H.264 and a compatible desktop,
-Studio can use hardware-preferred video decoding for one high-rate
-camera. Pin a view to prioritize it. Camera performance shows
-**WebGL · H.264** on coded frames. Full-size JPEGs continue between
-coded frames for snapshots and fallback. The renderer name identifies
-the API in use, not the physical decoder.
+On compatible desktops, Studio draws decoded frames directly onto each
+camera canvas. Other paths use a shared WebGL 2 surface, bitmap decoding
+or an image element. **Renderer** identifies the active path. The operating
+system and WebView choose how much of the work runs on the GPU.
+
+A compatible Kiosk can encode one high-rate camera in H.264. Pin a view
+to prioritize it. Studio prefers hardware video decoding when available.
+On coded frames, **Renderer** shows **Direct · H.264** or **WebGL · H.264**.
+Full-size JPEGs continue between coded frames for snapshots and fallback.
+The optional raw capture mode requires a compatible Kiosk camera and
+encoder. See the [connector guide](universal-connector.md#optional-h264-preview).
 
 A tile marks its last image stale after 1.2 seconds without a successful
 update. Failed live reads retry with increasing delays of about 250 ms
@@ -160,8 +167,8 @@ Opening it adds no camera requests. The counters stay local and hold no images.
 | Metric | What it measures |
 | --- | --- |
 | Camera | Live includes repeated observations. Stalled means the last observation is at least 1.2 seconds old. Retrying follows a skipped or failed read. |
-| Target FPS | Requested preview rate and current priority. Quiet views give up bandwidth. |
-| Renderer | WebGL with WebCodecs or bitmap decoding, or the standard image viewer. |
+| Target FPS | Requested rate and priority. A temporary network cap appears below the target when Studio requests a lower rate. |
+| Renderer | Direct canvas, shared WebGL, or standard image presentation. The label describes the API and cannot confirm hardware decoding. |
 | Recoveries | Successful updates after one or more skips or errors since monitoring this visible tile began. |
 | FPS | New images displayed per second. A stationary feed can show 0 FPS while continuing to report fresh observations. |
 | KiB/s | Preview image payload received by the UI, excluding metadata. This measures the local preview transfer. The robot may send more data over Wi-Fi. |
