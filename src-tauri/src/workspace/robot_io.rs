@@ -9,12 +9,16 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, Command},
     sync::{oneshot, Mutex},
 };
 
-type Reply = oneshot::Sender<Result<Value, String>>;
+enum Payload {
+    Json(Value),
+    Preview(Vec<u8>),
+}
+type Reply = oneshot::Sender<Result<Payload, String>>;
 struct Worker {
     child: Child,
     reader: tauri::async_runtime::JoinHandle<()>,
@@ -42,6 +46,36 @@ fn response_data(mut response: Value) -> Result<Value, String> {
     }
 }
 
+// Consume the body even when a caller timed out. A missing or invalid
+// length must stop the worker rather than desynchronize subsequent replies.
+async fn read_reply(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<(String, Result<Payload, String>)> {
+    let mut line = Vec::new();
+    reader.take(1_450_001).read_until(b'\n', &mut line).await.ok()?;
+    if line.last() != Some(&b'\n') || line.len() > 1_450_000 {
+        return None;
+    }
+    let response: Value = serde_json::from_slice(&line).ok()?;
+    let id = response["id"].as_str()?.to_owned();
+    let Some(length) = response.get("binaryBytes") else {
+        return Some((id, response_data(response).map(Payload::Json)));
+    };
+    let size = usize::try_from(length.as_u64()?).ok()?;
+    if !(4..=1_048_576).contains(&size) || response["ok"] != true {
+        return None;
+    }
+    // The webview reads one metadata line followed by the original JPEG.
+    let mut packet = Vec::with_capacity(size + line.len());
+    serde_json::to_writer(&mut packet, &response["data"]).ok()?;
+    packet.push(b'\n');
+    let offset = packet.len();
+    packet.resize(offset + size, 0);
+    reader.read_exact(&mut packet[offset..]).await.ok()?;
+    if !packet[offset..].starts_with(&[0xff, 0xd8]) || !packet.ends_with(&[0xff, 0xd9]) {
+        return None;
+    }
+    Some((id, Ok(Payload::Preview(packet))))
+}
+
 async fn spawn(app: &AppHandle) -> Result<Worker, String> {
     let app = app.clone();
     let (uv, script) = tauri::async_runtime::spawn_blocking(move || {
@@ -59,6 +93,10 @@ async fn spawn(app: &AppHandle) -> Result<Worker, String> {
             (
                 "connector.py",
                 include_str!("../../../scripts/robot_bridge/connector.py"),
+            ),
+            (
+                "preview_demand.py",
+                include_str!("../../../scripts/robot_bridge/preview_demand.py"),
             ),
             (
                 "robot_control.py",
@@ -125,20 +163,10 @@ async fn spawn(app: &AppHandle) -> Result<Worker, String> {
     let pending: Arc<Mutex<HashMap<String, Reply>>> = Arc::new(Mutex::new(HashMap::new()));
     let replies = pending.clone();
     let reader = tauri::async_runtime::spawn(async move {
-        let mut lines = BufReader::new(output).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if line.len() > 1_450_000 {
-                break;
-            }
-            let Ok(response) = serde_json::from_str::<Value>(&line) else {
-                break;
-            };
-            let Some(id) = response["id"].as_str() else {
-                continue;
-            };
-            let reply = replies.lock().await.remove(id);
-            if let Some(reply) = reply {
-                let _ = reply.send(response_data(response));
+        let mut reader = BufReader::with_capacity(64 * 1024, output);
+        while let Some((id, result)) = read_reply(&mut reader).await {
+            if let Some(reply) = replies.lock().await.remove(&id) {
+                let _ = reply.send(result);
             }
         }
         for (_, reply) in replies.lock().await.drain() {
@@ -162,6 +190,27 @@ pub(super) async fn prepare(app: &AppHandle) {
 }
 
 pub async fn request(app: &AppHandle, op: &str, args: Value) -> Result<Value, String> {
+    match exchange(app, op, args).await? {
+        Payload::Json(data) => Ok(data),
+        Payload::Preview(_) => Err("Unexpected binary camera reply".into()),
+    }
+}
+
+pub(super) async fn preview(app: &AppHandle, mut args: Value) -> Result<Vec<u8>, String> {
+    args["binary"] = Value::Bool(true);
+    match exchange(app, "camera", args).await? {
+        Payload::Preview(packet) => Ok(packet),
+        Payload::Json(data) if data["unchanged"] == true => {
+            let mut header = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
+            header.push(b'\n');
+            Ok(header)
+        }
+        Payload::Json(_) => Err("Binary preview unavailable".into()),
+    }
+}
+
+async fn exchange(app: &AppHandle, op: &str, args: Value) -> Result<Payload, String> {
+    let binary = op == "camera" && args["binary"] == true;
     let (input, pending) = {
         let mut guard = worker().lock().await;
         if let Some(current) = guard.as_mut() {
@@ -177,7 +226,7 @@ pub async fn request(app: &AppHandle, op: &str, args: Value) -> Result<Value, St
         }
         if guard.is_none() {
             if op == "status" {
-                return Ok(json!({"connections":[]}));
+                return Ok(Payload::Json(json!({"connections":[]})));
             }
             if !matches!(op, "connect" | "restore") {
                 return Err("Connect the robot observation link first.".into());
@@ -207,7 +256,7 @@ pub async fn request(app: &AppHandle, op: &str, args: Value) -> Result<Value, St
         return Err(format!("Robot transport is unavailable: {error}"));
     }
     // First connect may prepare the small transport environment; no ML runtime is installed.
-    let deadline = if op == "connect" { 180 } else { 12 };
+    let deadline = if op == "connect" { 180 } else if binary { 2 } else { 12 };
     let result = tokio::time::timeout(Duration::from_secs(deadline), receive).await;
     pending.lock().await.remove(&id);
     match result {
@@ -220,6 +269,27 @@ pub async fn request(app: &AppHandle, op: &str, args: Value) -> Result<Value, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn binary_frames_do_not_consume_the_next_json_reply() {
+        let mut stream = br#"{"id":"preview","ok":true,"binaryBytes":7,"data":{"observedAt":1}}
+"#.to_vec();
+        let jpeg = [255, 216, 10, 0, 13, 255, 217];
+        stream.extend_from_slice(&jpeg);
+        stream.extend_from_slice(br#"{"id":"status","ok":true,"data":{"fresh":true}}
+"#);
+        let mut reader = BufReader::with_capacity(3, stream.as_slice());
+        let (id, Ok(Payload::Preview(packet))) = read_reply(&mut reader).await.unwrap() else { panic!() };
+        assert_eq!(id, "preview");
+        assert_eq!(packet.splitn(2, |b| *b == b'\n').nth(1).unwrap(), jpeg);
+        let (id, Ok(Payload::Json(status))) = read_reply(&mut reader).await.unwrap() else { panic!() };
+        assert_eq!(id, "status");
+        assert_eq!(status["fresh"], true);
+        for size in [0, 3, 7, 1_048_577] {
+            let bad = format!("{}\n", json!({"id":"x","ok":true,"binaryBytes":size}));
+            assert!(read_reply(&mut bad.as_bytes()).await.is_none());
+        }
+    }
 
     #[test]
     fn response_transfers_frame_storage_and_preserves_reply_semantics() {

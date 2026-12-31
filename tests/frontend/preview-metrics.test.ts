@@ -1,0 +1,89 @@
+import { expect, test } from "bun:test";
+import { monitorPreview, observePreviews } from "../../src/workspace/lib/preview-metrics";
+
+test("rates use measured time, while repeats refresh age without inflating displayed FPS", () => {
+  const feed = monitorPreview("A", "front");
+  feed.record("shown", 300, 32768, 90); // Closed panel.
+  const panel = observePreviews("A", 100);
+  try {
+    feed.record("shown", 15, 1024, 100);
+    feed.record("shown", 25, 2048, 101);
+    feed.record("unchanged", 2, 0, 102);
+    feed.record("skipped", 200, 1024, 103);
+    feed.record("error", 400);
+    expect(panel.sample(2100, 102200)).toEqual([{
+      name: "front", fps: 1, kibPerSecond: 2, meanMs: 20,
+      ageMs: 200, repeats: 1, skipped: 1, errors: 1,
+    }]);
+    expect(panel.sample(2600, 102700)[0]?.fps).toBeCloseTo(0.8);
+    for (let i = 1; i < 5; i++) panel.sample(2600 + i * 1000, 102700 + i * 1000);
+    expect(panel.sample(7600, 107700)[0]).toEqual({
+      name: "front", fps: 0, kibPerSecond: 0, meanMs: null,
+      ageMs: 5700, repeats: 0, skipped: 0, errors: 0,
+    });
+  } finally {
+    feed.close();
+    panel.close();
+  }
+});
+
+test("same-name feeds stay isolated across robots, replacements and panel lifetimes", () => {
+  const old = monitorPreview("A", "wrist");
+  const other = monitorPreview("B", "wrist");
+  const panel = observePreviews("A", 0);
+  const next = monitorPreview("A", "wrist");
+  try {
+    other.record("shown", 10, 2048, 100);
+    expect(panel.sample(1000, 100000)).toEqual([]);
+    old.record("shown", 1, 512, 100);
+    old.close();
+    old.record("shown", 1, 512, 100);
+    next.record("error", 0);
+    expect(panel.sample(2000, 101000)).toEqual([{
+      name: "wrist", fps: 0, kibPerSecond: 0, meanMs: null,
+      ageMs: null, repeats: 0, skipped: 0, errors: 1,
+    }]);
+    panel.close();
+    next.record("shown", 1, 512, 103);
+    expect(panel.sample(3000, 102000)).toEqual([]);
+    const reopened = observePreviews("A", 3000);
+    try {
+      expect(reopened.sample(4000, 103000)).toEqual([]);
+      next.record("shown", 10, 512, 105);
+      expect(reopened.sample(5000, 104000)[0]?.ageMs).toBeNull();
+    } finally { reopened.close(); }
+  } finally {
+    old.close();
+    other.close();
+    next.close();
+    panel.close();
+  }
+});
+
+// Optional repeatable CPU benchmark, with one snapshot per simulated second.
+if (process.env.VULCAN_BENCH_PREVIEW === "1") {
+  test("measure five preview feeds with the panel closed and open", () => {
+    const feeds = Array.from({ length: 5 }, (_, i) => monitorPreview("A", "camera" + i));
+    try {
+      for (const open of [false, true]) {
+        const timings: number[] = [];
+        for (let run = 0; run < 9; run++) {
+          const panel = open ? observePreviews("A", 0) : undefined;
+          const start = performance.now();
+          let count = 0;
+          for (let second = 1; second <= 1000; second++) {
+            for (const feed of feeds) {
+              for (let n = 0; n < 5; n++) feed.record("shown", 12, 256 * 1024, second);
+            }
+            count += panel?.sample(second * 1000, second * 1000).length ?? 0;
+          }
+          timings.push(performance.now() - start);
+          panel?.close();
+          expect(count).toBe(open ? 5000 : 0);
+        }
+        const median = timings.sort((a, b) => a - b)[4]!;
+        console.log(open ? "open" : "closed", "25,000 simulated frames in ms", median.toFixed(3));
+      }
+    } finally { for (const feed of feeds) feed.close(); }
+  });
+}

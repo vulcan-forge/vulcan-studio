@@ -75,6 +75,48 @@ agent or operator report. The simulator does not inspect camera content.
 | Simulator | `studio_open_simulator`, `simulation_load_environment`, `simulation_get_status`, `simulation_spawn_robot`, `simulation_select_robot`, `simulation_navigate`, `simulation_stop`, `simulation_reset` |
 | Existing desktop services | [Panels, settings, packages, models, teleoperation, speech, SLAM, datasets and updates](app-tools.md) |
 
+For a full camera snapshot, omit `if_frame_id`. For a live desktop preview,
+start `get_robot_camera` with `if_frame_id` set to `"initial"` and pass back
+the last displayed `frameId` for that robot and camera. A fresh, identical
+image can return `unchanged: true` with a new observation time and no JPEG.
+Discard the ID on errors or when the image is no longer available. This
+optimization does not apply to image-only grants or saved snapshots.
+
+The desktop owner's live preview carries the JPEG as binary data. The
+registry still returns base64 for tool calls, still photos and approved
+snapshots. The binary channel is unavailable to agents and uses the same
+camera schema, connected robot and freshness checks.
+
+Visible previews start at a target of 4 FPS and adjust to transfer and decode
+time, image size and repeated frames. Each feed can reach 15 FPS. The grid
+shares a target of 24 FPS and 6 MiB/s of preview payload. In Controls,
+pinning one of five visible cameras gives it a target of 12 FPS and the
+others 3 FPS each. With Controls open, the equivalent `studio_controls`
+arguments are `{"action":"camera","panel":"drive","camera":"front_left"}`.
+Use `"camera":"all"` to restore equal shares. Omitting `panel` opens the
+cameras-only view. Hidden tiles stop requesting previews.
+
+The bridge drains queued observations before answering live preview reads.
+Desktop previews screen out regressing timestamps and frames aged 500 ms
+or more before decode and again before display. The Camera performance panel
+reports local traffic and display timing. See [Studio guide](studio-guide.md#camera-performance).
+
+On default LAN ports, Sourccey Kiosk advertises `capabilities.preview_v1` when
+its dedicated preview socket (TCP 5558) is available. The Universal Robot
+Connector binds rate requests to the verified device, boot and revision.
+The desktop sends at most one request per second. Hidden feeds fall back to
+the full-size baseline. Without renewal the host returns to normal after two
+seconds. Preview requests never use the action socket. Older hosts and custom
+ports retain local pacing only. This is a single-viewer mode for a trusted
+LAN. Do not attach a separate legacy recorder to that observation socket.
+
+The host staggers originals at a target of 5 FPS per camera. Under bandwidth
+pressure that target becomes 4 FPS, with extra previews at 75% size per axis
+and JPEG quality up to 32, or 50% and quality up to 24. Only these extra LAN
+images may be resized. The bridge retains the latest full image with its own
+500 ms expiry for photos and tool reads. Reads needing originals suspend rate
+renewals. The relay and sensor capture settings are unchanged.
+
 The simulator must be open for virtual actions. If using `studio_open_simulator`,
 disconnect physical robots first and check `studio_get_status` after navigation.
 Only the built-in `home` environment can be loaded. The desktop and simulator

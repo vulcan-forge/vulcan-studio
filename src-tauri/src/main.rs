@@ -503,6 +503,7 @@ fn main() {
             // Log API
             //----------------------------------------------------------//
             workspace::workspace_request,
+            workspace::workspace_camera_frame,
             workspace::voice_input,
             workspace::workspace_info,
             workspace::agent_surface::agent_surface_register,

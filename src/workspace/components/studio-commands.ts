@@ -53,6 +53,11 @@ export function useStudioCommands(studio:ReturnType<typeof useStudioTabs>, robot
       if (action==="panel" && args.panel && ["drive","status","settings","images","qa","calibration","chat"].includes(args.panel)) {
         studio.openPanel(args.panel);
       } else if(action==="camera" && args.camera && ["all",...cameraKeys].includes(args.camera)) {
+        if (args.panel === "drive") {
+          if (!visible || view !== "drive") return {error:"Open Controls first."};
+          setCamera(args.camera);
+          return {status:"updated",camera:args.camera};
+        }
         setCamera(args.camera); studio.openPanel("cameras");
       } else if(action==="lidar" && args.range && [1,2,6].includes(args.range)) {
         setCamera("all"); studio.showRange(args.range);

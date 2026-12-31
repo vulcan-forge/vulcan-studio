@@ -133,7 +133,14 @@ export function useRobotWorkspace(defaultAI?: AISelection) {
     setPending(false);
   }, []);
   useEffect(() => {
-    const interval = setInterval(() => setNow(Date.now()), 1000);
+    // Only non-native sessions use the six-second telemetry deadline.
+    // Wake once at expiry instead of rendering the workspace every second.
+    if (nativeSession || !selected || !lastSeen[selected]) return;
+    const deadline = lastSeen[selected] + 6001;
+    const timer = setTimeout(() => setNow(Math.max(deadline, Date.now())), Math.max(0, deadline - Date.now()));
+    return () => clearTimeout(timer);
+  }, [nativeSession, selected, lastSeen]);
+  useEffect(() => {
     const keepalive = setInterval(() => {
       const ws = socket.current;
       if (ws?.readyState === WebSocket.OPEN && !ws.bufferedAmount)
@@ -141,7 +148,6 @@ export function useRobotWorkspace(defaultAI?: AISelection) {
     }, 15000);
     const timers = requestTimers.current;
     return () => {
-      clearInterval(interval);
       clearInterval(keepalive);
       if (timeout.current) clearTimeout(timeout.current);
       if (connectingTimer.current) clearTimeout(connectingTimer.current);

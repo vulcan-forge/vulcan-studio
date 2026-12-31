@@ -334,7 +334,20 @@ pub async fn start(dev_origin: Option<String>) -> Result<DesktopWorkspace, Strin
 pub fn workspace_info(state: tauri::State<'_, DesktopWorkspace>) -> Value {
     let endpoint = state.origin.replacen("http:", "ws:", 1) + "/ws";
     let staging = option_env!("VULCAN_APP_ORIGIN") == Some("https://app.staging.vulcanrobotics.ai");
-    json!({"staging":staging,"origin":state.origin,"endpoint":endpoint,"socketEndpoint":format!("{}?token={}",endpoint,state.robot_token)})
+    json!({"binaryPreview":true,"staging":staging,"origin":state.origin,"endpoint":endpoint,"socketEndpoint":format!("{}?token={}",endpoint,state.robot_token)})
+}
+
+#[tauri::command]
+pub async fn workspace_camera_frame(
+    state: tauri::State<'_, DesktopWorkspace>,
+    robot_id: String,
+    camera: String,
+    if_frame_id: String,
+    target_fps: Option<u8>,
+) -> Result<tauri::ipc::Response, String> {
+    let robot = registry::preview_robot(&state.robot_token, &robot_id)?;
+    let args = json!({"robot_id":robot_id,"camera":camera,"if_frame_id":if_frame_id});
+    execution::binary_preview(&robot, &args, target_fps).await.map(tauri::ipc::Response::new)
 }
 
 /// Native composer only. No web relay, MCP or generic robot tool can open the mic.
@@ -395,6 +408,11 @@ pub async fn workspace_request(
     action: String,
     body: Option<Value>,
 ) -> Result<Value, String> {
+    if area == "robots" && action == "tool"
+        && body.as_ref().is_some_and(|b| b["name"] == "get_robot_camera")
+    {
+        return registry::camera_preview(&state.robot_token, body.unwrap_or(Value::Null)).await;
+    }
     if area == "robots" && action == "audio" {
         let result = remote_start::audio::run(&state.robot_token, &body.unwrap_or(Value::Null)).await;
         return Ok(match result {

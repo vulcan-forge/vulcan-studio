@@ -107,7 +107,19 @@ await page.addInitScript(({ frame,profile }) => {
         if (args.action === 'download') return {status:'ready',version:'0.1.5'};
         throw Error('Release manual controls before installing a desktop update.');
       }
-      if (command === 'workspace_info') return { origin: 'http://127.0.0.1:9999', endpoint: 'ws://127.0.0.1:9999/ws', socketEndpoint: 'ws://127.0.0.1:9999/ws?token=test' };
+      if (command === 'workspace_camera_frame') {
+        const frameId=(state.changing ? ++state.frameNumber : 0).toString(16).padStart(32,"0");
+        const unchanged=args.ifFrameId===frameId;
+        if (unchanged) state.reusedFrames=(state.reusedFrames||0)+1;
+        const header=new TextEncoder().encode(JSON.stringify({
+          camera:args.camera,frameId,observedAt:Date.now()/1000-(state.expiredPreview?1:0),unchanged
+        })+"\n");
+        const jpeg=unchanged ? new Uint8Array() : Uint8Array.from(atob(frame),c=>c.charCodeAt(0));
+        const packet=new Uint8Array(header.length+jpeg.length);
+        packet.set(header); packet.set(jpeg,header.length);
+        return packet.buffer;
+      }
+      if (command === 'workspace_info') return { binaryPreview:true, origin: 'http://127.0.0.1:9999', endpoint: 'ws://127.0.0.1:9999/ws', socketEndpoint: 'ws://127.0.0.1:9999/ws?token=test' };
       if (command === 'workspace_request') {
         if (args.area === 'robots' && args.action === 'ssh') {
           if (args.body.op === 'save') state.savedSSH=true;
@@ -188,7 +200,7 @@ await page.addInitScript(({ frame,profile }) => {
           if (name === 'get_robot_capabilities' || name === 'get_robot_observations') return { ok:true, data: { robotId:state.fleetTest?input.robot_id:'lan-test', lerobotInstalled:state.installed, executionTransport:true, activeOperation:state.active, actions:state.actions, events:state.events, connection: {
             ipAddress:input.robot_id==='lan-two'?'192.168.1.21':'192.168.1.20', jointStreaming:true, jointTargets:!state.sim.legacy,transportEpoch:state.transportEpoch,linkEpoch:state.epoch||'first', commandReady:!state.commandsDown, observationsFresh:!state.stale,
             status:state.stale||state.commandsDown?'stale':'connected', commandsEnabled:!state.commandsDown&&!state.stale&&!state.standby, hostControl:{log:state.log || [{at:1733200000000,event:"relay.connected"}],actions_enabled:!state.standby,owner:state.standby?null:"lan"}, commandPort:5555, observationPort:5556, protocolVersion:2, observationsReceived:state.sim.on?state.sim.frame:Math.floor(performance.now()/24), observationAgeSeconds:state.stale?4:0.03,
-            observation:{state:state.voiceFixture??(state.sim.on?state.sim.feedback:{'left_shoulder_pan.pos':state.pan??12.5,'left_gripper.pos':22,'right_shoulder_pan.pos':-3,'z.pos':20,'x.vel':0,'y.vel':0,'theta.vel':0}),cameras:[{name:'front_left',imageAvailable:true,jpegBytes:200}],telemetry:{motors:{left_gripper:{age_s:.15,connected:true},right_gripper:{age_s:.3,connected:false}},capabilities:{...(state.connector?{connector:state.connector,command_expiry:true,stop_motion:true}:{}),base_ready:true,lift_ready:true,joint_units:"normalized",calibration_pose:state.sim.pose,arms:{left:{ready:true},right:{ready:true}}},battery:{state_of_charge:75,voltage:12.6},imu:{temperature_c:24},lidar:state.personFixture?{healthy:true,age_s:.02,scan:{timestamp_ns:Date.now()*1e6,
+            observation:{state:state.voiceFixture??(state.sim.on?state.sim.feedback:{'left_shoulder_pan.pos':state.pan??12.5,'left_gripper.pos':22,'right_shoulder_pan.pos':-3,'z.pos':20,'x.vel':0,'y.vel':0,'theta.vel':0}),cameras:(state.gridTest?['front_left','front_right','front_bottom','wrist_left','wrist_right']:['front_left']).map(name=>({name,imageAvailable:true,jpegBytes:200})),telemetry:{motors:{left_gripper:{age_s:.15,connected:true},right_gripper:{age_s:.3,connected:false}},capabilities:{...(state.connector?{connector:state.connector,command_expiry:true,stop_motion:true}:{}),base_ready:true,lift_ready:true,joint_units:"normalized",calibration_pose:state.sim.pose,arms:{left:{ready:true},right:{ready:true}}},battery:{state_of_charge:75,voltage:12.6},imu:{temperature_c:24},lidar:state.personFixture?{healthy:true,age_s:.02,scan:{timestamp_ns:Date.now()*1e6,
               points:Array.from({length:80},(_,i)=>[230+i,state.obstacle ? .6 : 3])}}:{healthy:true,scan:{points:[[90,2,100],[180,1,90],[270,0.35,90],[181,0.15,70],[342,0.32,70],[96.681,0.029,12],[97.367,0.028,14],[98.054,0.028,16],[98.74,0.028,17],[99.42,0.028,20],[100.135,0.028,21],[100.851,0.028,24],[101.566,0.028,26],[102.282,0.027,27],[102.997,0.027,29],[103.713,0.026,31],[104.428,0.026,31],[105.144,0.026,31],[105.859,0.026,31],[106.575,0.027,31],[107.29,0.027,31],[108,0.028,30],[108.713,0.028,29],[109.425,0.028,27],[110.138,0.029,26],[110.851,0.029,24],[111.564,0.029,22],[112.276,0.029,21],[112.989,0.029,18],[113.702,0.029,17],[114.415,0.029,16],[115.127,0.03,15],[115.84,0.03,13],[116.56,0.032,12],[117.275,0.033,11],[117.991,0.035,10],[189.032,0.248,34],[189.741,0.246,108],[190.45,0.243,166],[191.2,0.24,169],[191.903,0.239,168],[192.605,0.239,166],[193.308,0.239,161],[194.011,0.241,145],[194.714,0.244,96],[195.416,0.247,86],[196.119,0.25,133],[196.822,0.262,139],[337.571,0.226,67],[338.28,0.225,107],[338.99,0.224,97],[339.706,0.221,82],[340.423,0.217,77],[341.139,0.215,70],[341.855,0.214,68],[342.572,0.216,56],[343.288,0.218,46],[344.005,0.221,49],[344.721,0.224,48],[345.437,0.228,52],[346.154,0.231,60]]}}},packetBytes:2048}
           } } };
           if (name === 'get_harness_context') return {ok:true,data:{slamAssociation:state.harnessSourceMismatch ? {status:'not_verified',reason:'SLAM is receiving a different robot.'} : {status:'verified',method:'adapter_address',reason:'Synthetic matching live robot source.'}}};
@@ -970,7 +982,55 @@ try {
   await page.screenshot({path:join(tmpdir(), 'sourccey-robot-panel.png')});
   const connects = await callsFor("connect_robot");
   const camera = robot.locator('.robot-camera-tile img').first();
+  const previews=()=>page.evaluate(()=>window.__workspaceTest.calls.filter(c=>c.command==="workspace_camera_frame").length);
   await camera.waitFor();
+  assert.match(await camera.getAttribute("src"), /^blob:/);
+  await page.evaluate(()=>Object.assign(window.__workspaceTest,{changing:true,frameNumber:0}));
+  await page.waitForFunction(()=>window.__workspaceTest.frameNumber>=3);
+  const previewCount=await previews();
+  await page.waitForTimeout(1300);
+  assert((await previews())-previewCount>=5,"moving preview ramps above the old 2 FPS");
+  await page.evaluate(()=>{window.__workspaceTest.changing=false;window.__workspaceTest.reusedFrames=0;});
+  await page.waitForFunction(()=>window.__workspaceTest.reusedFrames>0);
+  const perfPanel=robot.getByText("Camera performance",{exact:true});
+  await perfPanel.click();
+  const perfTable=robot.getByRole("table",{name:"Camera performance by feed"});
+  await perfTable.waitFor();
+  const goodImage=await camera.getAttribute("src");
+  await page.evaluate(()=>Object.assign(window.__workspaceTest,{expiredPreview:true,changing:true}));
+  await page.waitForFunction(()=>Number(document.querySelector('table[aria-label="Camera performance by feed"] tbody tr')?.children[6]?.textContent)>0);
+  assert.equal(await camera.getAttribute("src"),goodImage,"late previews never replace a good image");
+  await perfPanel.click();
+  await page.evaluate(()=>{Object.assign(window.__workspaceTest,{expiredPreview:false,gridTest:true});window.dispatchEvent(new Event("online"));});
+  const pin=robot.getByRole("button",{name:"Prioritize Wrist right camera"});
+  await pin.click();
+  assert.equal(await pin.getAttribute("aria-pressed"),"true");
+  await page.waitForFunction(()=>{
+    const latest={};
+    for (const c of window.__workspaceTest.calls) if(c.command==="workspace_camera_frame")latest[c.args.camera]=c.args.targetFps;
+    return latest.wrist_right===12 && latest.front_left===3;
+  });
+  await pin.click();
+  await page.waitForFunction(()=>window.__workspaceTest.calls.filter(c=>c.command==="workspace_camera_frame"&&c.args.camera==="wrist_right").at(-1)?.args.targetFps===5);
+  await page.evaluate(()=>{Object.assign(window.__workspaceTest,{changing:false,gridTest:false,reusedFrames:0});window.dispatchEvent(new Event("online"));});
+  await pin.waitFor({state:"hidden"});
+  await page.waitForFunction(()=>window.__workspaceTest.reusedFrames>=2);
+  console.log("PASS camera diagnostics, stale-frame rejection, selected camera priority and equal reset");
+  await camera.evaluate(img=>{
+    const observer=new MutationObserver(()=>img.dataset.rewritten="true");
+    observer.observe(img,{attributes:true,attributeFilter:["src"]});
+    img.parentElement.style.display="none";
+  });
+  await page.waitForTimeout(150);
+  const pausedFrames=await previews();
+  const reused=await page.evaluate(()=>window.__workspaceTest.reusedFrames||0);
+  await page.waitForTimeout(650);
+  assert.equal(await previews(),pausedFrames,"hidden tile stops requesting JPEGs");
+  await camera.evaluate(img=>img.parentElement.style.removeProperty("display"));
+  await page.waitForFunction(n=>window.__workspaceTest.calls.filter(c=>c.command==="workspace_camera_frame").length>n,pausedFrames);
+  await page.waitForFunction(n=>window.__workspaceTest.reusedFrames>n,reused);
+  assert.equal(await camera.getAttribute("data-rewritten"),null,"unchanged JPEG keeps its decoded image");
+  console.log("PASS hidden preview pauses, resumes and reuses identical JPEGs");
   await page.evaluate(()=>{window.__workspaceTest.commandsDown=true;});
   await page.waitForFunction(()=>document.querySelector('[aria-label="Move forward"]').disabled);
   assert.equal(await forwardButton.evaluate(b=>getComputedStyle(b).opacity),"1");
@@ -980,8 +1040,8 @@ try {
   assert.equal(await robot.getAttribute("data-link-gap"),"true");
   await robot.locator(".drive-hint").filter({hasText:"Control link offline"}).waitFor();
   assert(await robot.getByLabel('Move forward',{exact:true}).isDisabled());
-  const frames = await callsFor("get_robot_camera");
-  await page.waitForFunction(n=>window.__workspaceTest.calls.filter(c=>c.args?.body?.name==="get_robot_camera").length>n,frames);
+  const frames = await previews();
+  await page.waitForFunction(n=>window.__workspaceTest.calls.filter(c=>c.command==="workspace_camera_frame").length>n,frames);
   await page.evaluate(()=>{window.__workspaceTest.stale=true;});
   await robot.getByText('Last frame · stale',{exact:true}).first().waitFor();
   assert(await camera.isVisible());

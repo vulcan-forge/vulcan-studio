@@ -323,7 +323,7 @@ pub fn tools(lerobot: bool) -> Vec<Value> {
         schema("get_robot_capabilities","Inspect advertised motion support and installed package capabilities before choosing a tool.",json!({"joint_feedback":{"type":"boolean"}}),&[]),
         schema("get_robot_actions","Read bounded action history including failed and successful requests.",json!({"limit":{"type":"integer","minimum":1,"maximum":50}}),&[]),
         schema("get_robot_events","Read connection, action, error and LeRobot process events.",json!({"limit":{"type":"integer","minimum":1,"maximum":50}}),&[]),
-        schema("get_robot_camera","Read a fresh advertised camera JPEG frame. Returns image data and capture time.",json!({"camera":{"type":"string","maxLength":80}}),&["camera"]),
+        schema("get_robot_camera","Read a fresh camera JPEG. Omit if_frame_id for a snapshot. For previews pass initial, then the returned frameId. An unchanged reply omits the JPEG.",json!({"camera":{"type":"string","maxLength":80},"if_frame_id":{"type":"string","maxLength":32}}),&["camera"]),
         schema("drive_robot","Send a bounded base or lift movement; requires fresh observations and advertised hardware support. Sent is not proof of movement.",json!({"link_epoch":{"type":"string","maxLength":64},"direction":{"type":"string","enum":["forward","backward","left","right","turn_left","turn_right","up","down"]},"speed":{"type":"number","minimum":0.05,"maximum":1},"duration_ms":{"type":"integer","minimum":100,"maximum":1000},"controller_id":{"type":"string","maxLength":100},"sequence":{"type":"integer","minimum":0,"maximum":9007199254740991u64}}),&["direction"]),
         schema("release_robot","Release a manual controller without disarming robot actions. Controller and sequence fence delayed input.",json!({"controller_id":{"type":"string","maxLength":100},"sequence":{"type":"integer","minimum":0,"maximum":9007199254740991u64}}),&["controller_id","sequence"]),
         schema("step_robot_joint","Send one calibrated joint target (-100..100, gripper 0..100) or one relative delta (up to ten units). Use exactly one. jog_direction is only for a bounded held jog.",json!({"link_epoch":{"type":"string","maxLength":64},"side":{"type":"string","enum":["left","right"]},"joint":{"type":"string","enum":["shoulder_pan","shoulder_lift","elbow_flex","wrist_flex","wrist_roll","gripper"]},"delta":{"type":"number","minimum":-10,"maximum":10},"waypoint":{"type":"number","minimum":-100,"maximum":100},"target":{"type":"number","minimum":-100,"maximum":100},"jog_direction":{"type":"number","enum":[-1,1]}}),&["side","joint"]),
@@ -492,6 +492,23 @@ async fn live_for(robot: &Value, compact: bool) -> Result<Value, String> {
         .cloned()
         .ok_or("Robot observation link is unavailable. Reconnect the robot.".into())
 }
+fn camera_request(id: &str, ip: &str, args: &Value) -> Result<Value, String> {
+    if !history().get(id).is_some_and(|h| h.connected && h.ip.as_deref() == Some(ip)) {
+        return Err("Connect this robot first".into());
+    }
+    Ok(json!({"ipAddress":ip,"camera":args["camera"],"ifFrameId":args["if_frame_id"]}))
+}
+
+pub(super) async fn binary_preview(robot: &Value, args: &Value, target_fps: Option<u8>) -> Result<Vec<u8>, String> {
+    validate("get_robot_camera", args)?;
+    let (id, ip) = target(robot)?;
+    let mut request = camera_request(id, ip, args)?;
+    if history().get(id).is_some_and(|h| h.active.is_none()) {
+        request["targetFps"] = json!(target_fps.map(|fps| fps.clamp(1, 15)));
+    }
+    super::robot_io::preview(&app()?, request).await
+}
+
 pub async fn execute(robot: &Value, name: &str, args: &Value) -> Result<Value, String> {
     validate(name, args)?;
     if !is_mutating(name) {
@@ -678,12 +695,7 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
     // The worker checks the observation's age at read time. Avoid fetching
     // the entire status payload again for every camera and every frame.
     if name == "get_robot_camera" {
-        if !history().get(id).is_some_and(|h| h.connected && h.ip.as_deref() == Some(ip)) {
-            return Err("Connect this robot first".into());
-        }
-        return super::robot_io::request(
-            &app, "camera", json!({"ipAddress":ip,"camera":args["camera"]}),
-        ).await;
+        return super::robot_io::request(&app, "camera", camera_request(id, ip, args)?).await;
     }
     // A delayed status read or operation lock must not turn an old intent
     // into a fresh servo command after the UI's cancellation deadline.
@@ -934,6 +946,15 @@ mod tests {
         assert!(super::missing_endpoint(&mut session, ip).is_none());
     }
     use super::*;
+    #[test]
+    fn camera_condition_is_optional_and_bounded() {
+        let mut args = json!({"robot_id":"test","camera":"front"});
+        assert!(validate("get_robot_camera", &args).is_ok());
+        args["if_frame_id"] = json!("a".repeat(32));
+        assert!(validate("get_robot_camera", &args).is_ok());
+        args["if_frame_id"] = json!("a".repeat(33));
+        assert!(validate("get_robot_camera", &args).is_err());
+    }
     #[test]
     fn validates_bounded_execution_and_rejects_endpoint_overrides() {
         assert!(validate(

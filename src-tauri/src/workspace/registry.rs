@@ -526,6 +526,40 @@ fn robot_for_access(a: &Access, id: &str) -> Result<Value> {
         .cloned()
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Robot not found in this workspace."))
 }
+// Raw IPC is reserved for the desktop owner. Never upgrade a delegated
+// image grant to a live feed or accept an address from the webview.
+pub(super) fn preview_robot(token: &str, id: &str) -> std::result::Result<Value, String> {
+    let a = access(token).map_err(|_| "Invalid workspace credential.")?;
+    if !a.admin || a.bridge.is_some() || a.tool_budget.is_some() || !native_workspace(&a) {
+        return Err("A native desktop owner is required.".into());
+    }
+    robot_for_access(&a, id).map_err(|_| "Robot not found in this workspace.".into())
+}
+
+// Desktop previews use the same authenticated handler without serializing
+// a potentially megabyte-sized reply into a loopback HTTP response.
+const TOOL_BODY_LIMIT: usize = 65536;
+
+pub(super) async fn camera_preview(token: &str, body: Value) -> std::result::Result<Value, String> {
+    if body["name"] != "get_robot_camera"
+        || serde_json::to_vec(&body).map_err(|e| e.to_string())?.len() > TOOL_BODY_LIMIT
+    {
+        return Err("Invalid camera request.".into());
+    }
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::AUTHORIZATION,
+        format!("Bearer {token}").parse().map_err(|_| "Invalid workspace credential.")?,
+    );
+    let (ok, data) = match robot_tool(headers, Json(body)).await {
+        Ok(Json(data)) => (true, data),
+        Err((_, Json(data))) => (false, data),
+    };
+    let mut response = json!({"ok": ok});
+    response["data"] = data;
+    Ok(response)
+}
+
 async fn robot_tool(h: HeaderMap, Json(body): Json<Value>) -> Result<Json<Value>> {
     let a = reader(&h)?;
     let name = body["name"]
@@ -1175,7 +1209,7 @@ pub fn router() -> Router {
         .route("/api/v1/bridge/task", get(task))
         .route("/api/v1/bridge/report", post(report))
         .route("/mcp", post(mcp))
-        .layer(DefaultBodyLimit::max(65536))
+        .layer(DefaultBodyLimit::max(TOOL_BODY_LIMIT))
         .layer(axum::middleware::map_response(
             |mut response: Response| async move {
                 response.headers_mut().insert(
@@ -1211,14 +1245,18 @@ mod tests {
         let endpoint=json!({"ipAddress":"192.168.1.20"});
         update_desktop_lan(&root,vec![json!({"id":"fixture31","bridgeId":"desktop-lan","ipAddress":"192.168.1.20"})]);
         assert!(!local_target(&owner,"fixture31",Some(&endpoint)));
+        assert!(preview_robot(&root,"fixture31").is_err());
         trust_native_owner(&root);
         assert!(!local_target(&owner,"fixture31",None));
         assert!(!local_target(&owner,"fixture31",Some(&json!({"ipAddress":"192.168.1.21"}))));
         assert!(local_target(&owner,"fixture31",Some(&endpoint)));
+        assert_eq!(preview_robot(&root,"fixture31").unwrap()["ipAddress"],"192.168.1.20");
+        assert!(preview_robot(&root,"unknown").is_err());
         let lease=client_session(&root,Some("fixture31")).unwrap();
         let a=access(&lease.token).unwrap();
         assert!(local_target(&a,"fixture31",Some(&endpoint)));
         assert!(!local_agent_turn(&lease.token,"fixture31"));
+        assert!(preview_robot(&lease.token,"fixture31").is_err());
         assert_eq!(run_tool(&a,"get_robot_logs",&json!({"robot_id":"other"})).await.unwrap_err().0,StatusCode::FORBIDDEN);
         let other=client_session(&root,None).unwrap();
         assert!(!local_target(&access(&other.token).unwrap(),"fixture31",Some(&endpoint)));
@@ -1271,6 +1309,28 @@ mod tests {
         let remote=studio_session(&root,None,&ctx).unwrap();
         assert!(run_tool(&access(&remote.token).unwrap(),"speak_text",&say).await.is_err());
     }
+    #[tokio::test]
+    async fn desktop_preview_preserves_camera_scope_and_request_limits() {
+        let root = new_workspace().await.unwrap().0["token"].as_str().unwrap().to_owned();
+        trust_native_owner(&root);
+        let ctx = json!({"voiceImageOnly":true,"state":{},"image":{"camera":"front","jpegBase64":"abcd"}});
+        let lease = studio_session(&root, Some("selected"), &ctx).unwrap();
+        let request = json!({"name":"get_robot_camera","arguments":{"camera":"front"}});
+        let result = camera_preview(&lease.token, request.clone()).await.unwrap();
+        assert_eq!(result, json!({"ok":true, "data":ctx["image"]}));
+        assert_eq!(camera_preview("invalid", request.clone()).await.unwrap()["ok"], false);
+        for args in [json!({"camera":"wrist"}), json!({"camera":"front","robot_id":"other"}),
+                     json!({"camera":"front","if_frame_id":"initial"})] {
+            let mut other = request.clone();
+            other["arguments"] = args;
+            assert_eq!(camera_preview(&lease.token, other).await.unwrap()["ok"], false);
+        }
+        assert!(camera_preview(&root, json!({"name":"drive_robot"})).await.is_err());
+        let mut large = request;
+        large["arguments"]["camera"] = Value::String("x".repeat(TOOL_BODY_LIMIT));
+        assert!(camera_preview(&root, large).await.is_err());
+    }
+
     #[tokio::test]
     async fn voice_turn_can_only_read_the_approved_image() {
         let root=new_workspace().await.unwrap().0["token"].as_str().unwrap().to_owned();

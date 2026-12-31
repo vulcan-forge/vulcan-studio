@@ -47,6 +47,24 @@ Old protocol 3 hosts without a profile retain their existing behavior. They
 do not gain these identity and grant checks. Profiled shared kiosk sessions
 require bound LAN commands. A legacy client cannot acquire such a lease.
 
+## Optional LAN preview rates
+
+The Kiosk host advertises `preview_v1: true` alongside `connector` in
+`telemetry.capabilities`. The connector profile remains unchanged. On the
+default LAN ports, Studio sends the negotiated binding and camera rates on
+a separate ZeroMQ PUSH socket to TCP 5558, at most once per second. The
+matching Kiosk PULL socket accepts a single ASCII frame of at most 416 bytes.
+
+    device:boot:revision preview front_left:12,wrist_left:3
+    device:boot:revision preview -
+
+Use the current device, boot and revision. A dash requests the baseline
+only. The native host ignores invalid rates, unknown names and stale
+bindings. The request expires after two seconds. No message on this
+channel can change motor permissions. Hosts without this capability keep
+the normal observation stream. See [camera behavior](studio-actions.md)
+for adaptive quality and snapshot semantics.
+
 ## Performance measurements
 
 Studio now publishes LAN candidates during the scan and keeps listening for

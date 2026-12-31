@@ -1,7 +1,11 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
-type WorkspaceInfo = { staging?: boolean; origin: string; endpoint: string; socketEndpoint: string };
-export const desktopInfo = () => invoke<WorkspaceInfo>("workspace_info");
+type WorkspaceInfo = { binaryPreview?: boolean; staging?: boolean; origin: string; endpoint: string; socketEndpoint: string };
+// Concurrent startup consumers share one IPC request. Re-read on later
+// connections so a socket token is never cached across reconnects.
+let pendingInfo: Promise<WorkspaceInfo> | undefined;
+export const desktopInfo = () => pendingInfo ??= invoke<WorkspaceInfo>("workspace_info")
+  .finally(() => { pendingInfo = undefined; });
 
 type WorkspaceResult = { ok: boolean; data: unknown };
 

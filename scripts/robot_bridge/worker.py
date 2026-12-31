@@ -1,7 +1,8 @@
 """Fixed Sourccey connection worker. Owns sockets and bounded, explicitly requested motor leases.
 
 Only accept the matching shoulder coordinate protocol on this connection.
-stdin/stdout are JSON lines controlled by the authenticated server, not a shell.
+The authenticated server exchanges JSON lines. Only a requested binary preview
+can append an exact byte count of raw JPEG immediately after its reply line.
 """
 import ipaddress
 import base64
@@ -20,6 +21,7 @@ from zmq.utils.monitor import parse_monitor_message
 sys.path.insert(0, str(Path(__file__).parent / "robot-protocol"))
 import sourccey_pb2
 from connector import negotiate
+from preview_demand import PreviewDemand
 from robot_control import MotionControls, PROTOCOL_VERSION
 
 CONNECT_TIMEOUT_SECONDS = 10
@@ -38,6 +40,30 @@ motion = MotionControls(sourccey_pb2)
 def emit(request_id, data=None, error=None):
     print(json.dumps({"id": request_id, "ok": error is None,
                       **({"data": data} if error is None else {"error": error})}, allow_nan=False), flush=True)
+
+
+def emit_camera(request_id, camera, stamp, frame, frame_id=None, binary=False):
+    # Only the standard base64 alphabet can bypass JSON escaping. Serialize
+    # all variable metadata normally, then stream the JPEG into the last field.
+    observed = time.time() - (time.monotonic() - stamp)
+    data = {"observedAt": observed, "camera": camera}
+    if frame_id:
+        data["frameId"] = frame_id
+    if binary:
+        # One writer owns stdout. JPEGs can contain arbitrary line breaks.
+        header = {"id": request_id, "ok": True, "data": data, "binaryBytes": len(frame)}
+        output = sys.stdout.buffer
+        output.write(json.dumps(header, allow_nan=False).encode("ascii") + b"\n")
+        output.write(frame)
+        output.flush()
+        return
+    header = json.dumps({"id": request_id, "ok": True, "data": data}, allow_nan=False)
+    encoded = base64.b64encode(frame)
+    output = sys.stdout.buffer
+    output.write(header[:-2].encode("ascii") + b',"jpegBase64":"')
+    output.write(encoded)
+    output.write(b'"}}\n')
+    output.flush()
 
 
 def read_requests():
@@ -111,6 +137,9 @@ def interrupt(session, *, sample_gap=False):
     session["needs_sample"] = True
     session.pop("frames", None)
     session.pop("frame_times", None)
+    session.pop("preview_ids", None)
+    session.pop("originals", None)
+    session["preview_demand"].close()
 
 
 def close_channel(session, channel):
@@ -179,6 +208,7 @@ def close_session(ip):
     session = sessions.pop(ip, None)
     if session:
         motion.stop(session)
+        session["preview_demand"].close()
         for channel in CHANNELS:
             close_channel(session, channel)
     return session
@@ -278,6 +308,9 @@ def merge_video(session, observation, frames, now):
     health = telemetry.get("cameras", {})
     partial = observation["interleavedVideo"]
     times = {}
+    # Reuse immutable full JPEGs. Only a reduced preview needs a separate
+    # original, and it must retain its own timestamp and health checks.
+    originals = session.get("originals", {})
     for name in list(frames):
         info = video.get(name, {})
         age = info.get("age_ms", 0)
@@ -286,6 +319,8 @@ def merge_video(session, observation, frames, now):
             del frames[name]
         else:
             times[name] = now - age / 1000
+            if info.get("preview") is not True:
+                originals[name] = (frames[name], times[name])
     if partial:
         for name, stamp in session.get("frame_times", {}).items():
             if (len(frames) < 16 and name not in frames and 0 <= now - stamp < .5
@@ -298,13 +333,68 @@ def merge_video(session, observation, frames, now):
             {"name": name, "jpegBytes": len(image), "imageAvailable": True}
             for name, image in frames.items()
         ]
+    session["originals"] = {
+        name: item for name, item in originals.items()
+        if name in frames and 0 <= now - item[1] < .5
+    }
+    # Retain only IDs, never an extra JPEG. Invalidate on the first changed
+    # packet, even if a later packet returns to the previous image.
+    previews = session.get("preview_ids")
+    if previews:
+        for name, (_, expiry) in list(previews.items()):
+            if now >= expiry or name not in frames or frames[name] != session["frames"].get(name):
+                del previews[name]
     session["frame_times"] = times
+
+
+def reply_camera(session, request):
+    now = time.monotonic()
+    if not session["last_packet"] or not session["observation_ready"]:
+        raise ValueError("No active robot observation link.")
+    if now - session["last_packet"] > OBSERVATION_FRESH:
+        raise ValueError("Camera feed is stale. Waiting for fresh robot observations.")
+    camera = request.get("camera")
+    if not isinstance(camera, str) or not 1 <= len(camera) <= 80:
+        raise ValueError("Choose an advertised robot camera.")
+    binary = request.get("binary") is True
+    if binary:
+        frame = session.get("frames", {}).get(camera)
+        stamp = session.get("frame_times", {}).get(camera, 0)
+    else:
+        frame, stamp = session.get("originals", {}).get(camera, (None, 0))
+    demand = session["preview_demand"]
+    if not binary or not request.get("targetFps"):
+        demand.suspend(now)
+    if frame is None or not 0 <= now - stamp < .5:
+        raise ValueError("Camera has no available JPEG frame.")
+    if binary:
+        demand.note(camera, request.get("targetFps"), now)
+    frame_id = None
+    previous = request.get("ifFrameId")
+    # A full snapshot alongside a resized preview must never inherit the
+    # preview's conditional ID or vice versa.
+    if previous and frame is session["frames"].get(camera):
+        ids = session.setdefault("preview_ids", {})
+        frame_id, expiry = ids.get(camera, (None, 0))
+        if now >= expiry:
+            frame_id = uuid.uuid4().hex
+        ids[camera] = (frame_id, now + 2)
+        if previous == frame_id:
+            emit(request["id"], {"camera": camera, "frameId": frame_id, "unchanged": True,
+                                 "observedAt": time.time() - (now - stamp)})
+            return
+    elif previous:
+        # A tool can ask for an original between two full-size deliveries.
+        # Supply a distinct token without putting it in the live preview cache.
+        frame_id = uuid.uuid4().hex
+    emit_camera(request["id"], camera, stamp, frame, frame_id, binary)
 
 
 threading.Thread(target=read_requests, daemon=True).start()
 try:
     running = True
     while running:
+        previews = []
         # Drain a bounded batch so camera readers cannot starve incoming
         # telemetry, watchdog checks or the 50 ms drive renewals.
         for _ in range(6):
@@ -357,19 +447,14 @@ try:
                     continue
                 if op == "camera":
                     session = sessions.get(ip)
-                    if not session or not session["last_packet"] or not session["observation_ready"]:
+                    if not session:
                         raise ValueError("No active robot observation link.")
-                    if time.monotonic() - session["last_packet"] > OBSERVATION_FRESH:
-                        raise ValueError("Camera feed is stale. Waiting for fresh robot observations.")
-                    camera = request.get("camera")
-                    if not isinstance(camera, str) or not 1 <= len(camera) <= 80:
-                        raise ValueError("Choose an advertised robot camera.")
-                    frame = session.get("frames", {}).get(camera)
-                    stamp = session.get("frame_times", {}).get(camera, 0)
-                    if frame is None or time.monotonic() - stamp >= .5:
-                        raise ValueError("Camera has no available JPEG frame.")
-                    emit(request_id, {"jpegBase64": base64.b64encode(frame).decode("ascii"),
-                                      "observedAt": time.time() - (time.monotonic() - stamp), "camera": camera})
+                    if request.get("binary") is True:
+                        # Defer until after the bounded observation drain. Keep
+                        # no frame queue, only requests fenced to this link.
+                        previews.append((ip, session["epoch"], request))
+                    else:
+                        reply_camera(session, request)
                     continue
                 if op == "disconnect":
                     old = close_session(ip)
@@ -399,6 +484,7 @@ try:
                 if len(sessions) >= 4:
                     raise ValueError("Disconnect a robot before opening another connection (maximum four).")
                 session = sessions[ip] = {
+                    "preview_demand": PreviewDemand(context),
                     "expected_profile": request.get("expectedProfile"),
                     "ip": ip, "device_id": request.get("deviceId"), "command_port": request["commandPort"], "observation_port": request["observationPort"],
                     "pending": request_id if op == "connect" else None, "deadline": time.monotonic() + CONNECT_TIMEOUT_SECONDS,
@@ -470,6 +556,7 @@ try:
                     session.update(protocol_version=version, observation=observation, frames=frames, last_packet=now,
                                    last_at=time.time(), received=session["received"] + 1, last_error=None)
                 motion.tick(session)
+                session["preview_demand"].service(session, time.monotonic())
                 if session["pending"]:
                     if not session["needs_sample"] and session["command_ready"] and session["last_packet"]:
                         request_id = session["pending"]
@@ -497,6 +584,14 @@ try:
                     if time.monotonic() - session.get("last_diagnostic", 0) > 10:
                         print(json.dumps({"code": "observation_error", "ipAddress": ip, "detail": str(error)[:300]}), file=sys.stderr, flush=True)
                         session["last_diagnostic"] = time.monotonic()
+        for ip, epoch, request in previews:
+            try:
+                session = sessions.get(ip)
+                if session is None or session["epoch"] != epoch:
+                    raise ValueError("Camera link changed. Request a new frame.")
+                reply_camera(session, request)
+            except Exception as error:
+                emit(request["id"], error=str(error)[:300])
         if running:
             wait_for_work()
 finally:

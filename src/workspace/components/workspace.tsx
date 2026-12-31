@@ -1,4 +1,5 @@
 "use client";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { Box as SimulatorIcon } from "lucide-react";
 import {spokenBattery,batterySpeech,voiceTelemetry,robotAnswer} from "./agent-devices";
@@ -39,11 +40,7 @@ import {
   Wifi,
   X,
 } from "@/workspace/components/icons";
-import { ModelPicker } from "@/workspace/components/model-picker";
 import { useSlamFeed } from "./package-slam";
-import { Packages } from "@/workspace/components/packages";
-import { RobotConnections } from "@/workspace/components/robot-connections";
-import { RobotDetails } from "@/workspace/components/robot-details";
 import { useAIConnection } from "@/workspace/hooks/use-ai-connection";
 import { useRobotWorkspace } from "@/workspace/hooks/use-robot-workspace";
 import {
@@ -61,6 +58,11 @@ import { WorkspaceMissions } from "./workspace-missions";
 import { SimpleNavigation } from "./simple-navigation";
 import { Updates } from "./updates";
 import { WorkspaceSettings } from "./workspace-settings";
+
+const ModelPicker = dynamic(() => import("./model-picker").then(m => m.ModelPicker));
+const Packages = dynamic(() => import("./packages").then(m => m.Packages));
+const RobotConnections = dynamic(() => import("./robot-connections").then(m => m.RobotConnections));
+const RobotDetails = dynamic(() => import("./robot-details").then(m => m.RobotDetails));
 
 export function Workspace() {
   const mobileNavigation = useMobileNavigation();
@@ -514,13 +516,13 @@ export function Workspace() {
           setSettingsOpen(true);
         }}
       />
-      <Packages slam={slam}
+      {packagesOpen && <Packages slam={slam}
         open={packagesOpen}
         onClose={() => {
           setPackagesOpen(false);
           setSettingsOpen(true);
         }}
-      />
+      />}
       <WorkspaceSettings
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
@@ -533,7 +535,7 @@ export function Workspace() {
           setUpdatesOpen(true);
         }}
       />
-      <RobotConnections
+      {robotConnectionsOpen && <RobotConnections
         open={robotConnectionsOpen}
         externalOnly={externalOnly}
         onClose={() => {
@@ -541,7 +543,7 @@ export function Workspace() {
           if(externalOnly){setExternalOnly(false);setAiOpen(true);}
           else setSettingsOpen(true);
         }}
-      />
+      />}
       {modelPickerOpen && (
         <ModelPicker
           ai={ai}
@@ -961,7 +963,7 @@ export function Workspace() {
             </div>
           )}
         </main>
-        <RobotDetails
+        {(w.rightOpen || (w.selected && w.connected.includes(w.selected))) && <RobotDetails
           key={w.selected || "no-robot"}
           w={w}
           onLLMs={() => openAI()}
@@ -970,7 +972,7 @@ export function Workspace() {
             w.setRightOpen(false);
             setPackagesOpen(true);
           }}
-        />
+        />}
       </div>
     </div>
   );

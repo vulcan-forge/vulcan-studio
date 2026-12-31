@@ -37,8 +37,10 @@ class Host:
         self.delay_ms = 0
         self.receipts = None
         self.frame_bytes = 0
+        self.frame_byte = b'\x00'
         self.profile = None
         self.rotate = False
+        self.preview = False
         self.front_ok = True
         self.actions = []
         self.control = {"actions_enabled": True, "owner": None}
@@ -94,7 +96,14 @@ class Host:
                     telemetry["capabilities"]["joint_feedback"] = True
                     telemetry["video"] = {"front": {"healthy": self.front_ok}, "wrist": {"healthy": True}}
                     state.telemetry_json = json.dumps(telemetry)
-                state.cameras.add(name="wrist" if self.rotate else "front", image_data=b"\xff\xd8" + bytes(self.frame_bytes) + b"\xff\xd9")
+                body = self.frame_byte * self.frame_bytes
+                if self.preview:
+                    state.interleaved_video = True
+                    telemetry = json.loads(state.telemetry_json)
+                    telemetry["video"] = {"front": {"healthy": True, "preview": True}}
+                    state.telemetry_json = json.dumps(telemetry)
+                    body = b"reduced"
+                state.cameras.add(name="wrist" if self.rotate else "front", image_data=b"\xff\xd8" + body + b"\xff\xd9")
                 try:
                     observation.send(state.SerializeToString(), zmq.NOBLOCK)
                 except zmq.Again:
@@ -118,9 +127,17 @@ class Worker:
         self.process = subprocess.Popen([sys.executable, "-u", "-B", str(ROOT / "scripts/robot_bridge/worker.py")],
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.responses = queue.Queue()
-        self.reader = threading.Thread(target=lambda: [self.responses.put(json.loads(line)) for line in self.process.stdout], daemon=True)
+        self.reader = threading.Thread(target=self.read_replies, daemon=True)
         self.reader.start()
         self.sequence = 0
+
+    def read_replies(self):
+        stream = self.process.stdout.buffer
+        for line in stream:
+            reply = json.loads(line)
+            if "binaryBytes" in reply:
+                reply["data"]["jpeg"] = stream.read(reply["binaryBytes"])
+            self.responses.put(reply)
 
     def request(self, op, **args):
         self.sequence += 1
@@ -253,6 +270,132 @@ def test_observations_camera_and_sensors_work_without_lerobot(pair):
     frame = worker.request("camera", ipAddress=host.ip, camera="front")
     assert base64.b64decode(frame["data"]["jpegBase64"]) == b"\xff\xd8\xff\xd9"
     assert host.actions == []  # Connect and reads never move the robot.
+
+
+def test_preview_skips_only_identical_fresh_frames(pair):
+    host, worker = pair
+
+    def preview(previous):
+        return worker.request("camera", ipAddress=host.ip, camera="front", ifFrameId=previous)
+
+    first = preview("initial")["data"]
+    assert first["jpegBase64"]
+    time.sleep(.08)
+    same = preview(first["frameId"])["data"]
+    assert same["unchanged"] and same["frameId"] == first["frameId"]
+    assert same["observedAt"] > first["observedAt"] and "jpegBase64" not in same
+    snapshot = worker.request("camera", ipAddress=host.ip, camera="front")["data"]
+    assert snapshot["jpegBase64"] == first["jpegBase64"] and "frameId" not in snapshot
+    host.frame_bytes = 100
+    for _ in range(50):
+        time.sleep(.02)
+        changed = preview(first["frameId"])["data"]
+        if "jpegBase64" in changed:
+            break
+    assert changed["frameId"] != first["frameId"]
+    assert len(base64.b64decode(changed["jpegBase64"])) == 104
+    host.frame_byte = b"X"
+    for _ in range(50):
+        time.sleep(.02)
+        updated = preview(changed["frameId"])["data"]
+        if "jpegBase64" in updated:
+            break
+    assert updated["frameId"] != changed["frameId"]
+    assert base64.b64decode(updated["jpegBase64"])[2:-2] == b"X" * 100
+    host.paused = True
+    time.sleep(.6)
+    assert not preview(updated["frameId"])["ok"]
+
+
+def test_reconnect_never_reuses_a_previous_session_preview(pair):
+    host, worker = pair
+    first = worker.request("camera", ipAddress=host.ip, camera="front", ifFrameId="initial")["data"]
+    assert worker.request("disconnect", ipAddress=host.ip)["ok"]
+    assert worker.connect(host)["ok"]
+    next_frame = worker.request("camera", ipAddress=host.ip, camera="front", ifFrameId=first["frameId"])["data"]
+    assert next_frame["frameId"] != first["frameId"]
+    assert next_frame["jpegBase64"] == first["jpegBase64"]
+
+
+def test_preview_ids_do_not_cross_cameras_with_identical_bytes(pair):
+    host, worker = pair
+    front = worker.request("camera", ipAddress=host.ip, camera="front", ifFrameId="initial")["data"]
+    host.rotate = True
+    time.sleep(.1)
+    wrist = worker.request("camera", ipAddress=host.ip, camera="wrist", ifFrameId=front["frameId"])["data"]
+    assert wrist["frameId"] != front["frameId"]
+    assert wrist["jpegBase64"] == front["jpegBase64"]
+
+
+def test_reduced_preview_never_replaces_or_refreshes_a_full_snapshot(pair):
+    host, worker = pair
+
+    def snapshot():
+        return worker.request("camera", ipAddress=host.ip, camera="front")
+
+    def preview():
+        return worker.request("camera", ipAddress=host.ip, camera="front", binary=True,
+                              ifFrameId="initial", targetFps=12)["data"]["jpeg"]
+
+    original = snapshot()["data"]["jpegBase64"]
+    host.preview = True
+    for _ in range(50):
+        if b"reduced" in preview():
+            break
+        time.sleep(.01)
+    assert b"reduced" in preview()
+    assert snapshot()["data"]["jpegBase64"] == original
+    live = worker.request("camera", ipAddress=host.ip, camera="front", binary=True,
+                          ifFrameId="initial", targetFps=12)["data"]
+    still = worker.request("camera", ipAddress=host.ip, camera="front", ifFrameId=live["frameId"])["data"]
+    assert still["frameId"] != live["frameId"] and still["jpegBase64"] == original
+    time.sleep(.55)
+    assert not snapshot()["ok"]
+    assert b"reduced" in preview()
+    host.preview = False
+    for _ in range(50):
+        if snapshot()["ok"]:
+            break
+        time.sleep(.01)
+    assert snapshot()["data"]["jpegBase64"] == original
+    assert not host.actions
+
+
+def test_binary_preview_preserves_jpeg_and_framing(pair):
+    host, worker = pair
+    host.frame_byte = b"\n"
+    host.frame_bytes = 256 * 1024 - 4
+    def read(previous):
+        return worker.request("camera", ipAddress=host.ip, camera="front", ifFrameId=previous, binary=True)
+
+    for _ in range(50):
+        time.sleep(.02)
+        reply = read("initial")
+        if reply.get("binaryBytes") == 256 * 1024:
+            break
+    data = reply["data"]
+    assert data["jpeg"] == b"\xff\xd8" + host.frame_byte * host.frame_bytes + b"\xff\xd9"
+    assert "jpegBase64" not in data
+    same = read(data["frameId"])["data"]
+    assert same["unchanged"] and "jpeg" not in same
+    assert worker.request("status")["ok"]
+    assert not worker.request("camera", ipAddress=host.ip, camera="missing", binary=True)["ok"]
+    assert worker.request("camera", ipAddress=host.ip, camera="front")["data"]["jpegBase64"]
+
+
+def test_camera_reply_preserves_large_jpeg_and_next_message(pair):
+    host, worker = pair
+    host.frame_bytes = 256 * 1024
+    for _ in range(50):
+        time.sleep(.02)
+        reply = worker.request("camera", ipAddress=host.ip, camera="front")
+        if reply["ok"] and len(reply["data"]["jpegBase64"]) > host.frame_bytes:
+            break
+    data = reply["data"]
+    assert data["camera"] == "front"
+    assert data["observedAt"] > 0
+    assert base64.b64decode(data["jpegBase64"], validate=True) == b"\xff\xd8" + bytes(host.frame_bytes) + b"\xff\xd9"
+    assert worker.request("status")["ok"]
 
 
 @pytest.mark.parametrize("speed", [0.2, 0.8, 0.9, 1.0])

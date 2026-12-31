@@ -1,0 +1,53 @@
+.panel {
+  margin: 0 8px 6px;
+  min-width: 0;
+  color: #a6b9ca;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.panel > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  min-height: 26px;
+  padding: 0 5px;
+  border-radius: 6px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.panel > summary::-webkit-details-marker { display: none; }
+.panel > summary:hover, .panel[open] > summary { color: #e0ecf7; }
+.panel[open] > summary svg:last-child { transform: rotate(180deg); }
+.panel > p { margin: 4px 5px 8px; }
+.scroll {
+  max-height: 166px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #080f17;
+}
+
+.scroll table {
+  width: 100%;
+  border-spacing: 0;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.scroll th, .scroll td { padding: 5px 6px; font-weight: 500; }
+.scroll thead th { position: sticky; top: 0; background: #15212e; }
+.scroll th:first-child { text-align: left; }
+.scroll tbody th {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-transform: capitalize;
+}
+.scroll td { color: #d9e6ef; }
+.scroll td:nth-child(2) { color: #8bddce; }
+.scroll td.warning { color: #ffb078; }
+.scroll tbody tr + tr > * { border-top: 1px solid #ffffff12; }

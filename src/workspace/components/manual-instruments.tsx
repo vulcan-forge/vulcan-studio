@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Maximize2, X } from "lucide-react";
 
 // Compare the requested direction with later sensor feedback. Never
@@ -140,25 +140,37 @@ export function alcoveReturns(rays:Ray[], leftPan?:number, rightPan?:number) {
 }
 
 function scanGeometry(raw:unknown, leftPan?:number, rightPan?:number) {
-  const rays=(Array.isArray(raw)?raw.slice(0,1440):[]).flatMap(p=>{
-    if (!Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || p[1]<=0) return [];
+  const rays: (Ray & {x:number;y:number})[]=[];
+  let ahead=Infinity;
+  const forwardCos=Math.cos(Math.PI/12);
+  const points=Array.isArray(raw)?raw:[];
+  const limit=Math.min(points.length,1440);
+  for (let i=0;i<limit;i++) {
+    const p=points[i];
+    if (!Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || p[1]<=0) continue;
     // The scanner is mounted 90° clockwise from robot forward.
     const a=(p[0]+90)*Math.PI/180;
-    return [{angle:p[0] as number,intensity:Number.isFinite(p[2])?Number(p[2]):undefined,x:Math.sin(a)*p[1],y:-Math.cos(a)*p[1],d:p[1] as number}];
-  });
+    const d=p[1], y=-Math.cos(a)*d;
+    if (-y>=d*forwardCos && d<ahead) ahead=d;
+    rays.push({angle:p[0],intensity:Number.isFinite(p[2])?p[2]:undefined,x:Math.sin(a)*d,y,d});
+  }
   const echoes=alcoveReturns(rays,leftPan,rightPan);
-  const ahead=Math.min(...rays.filter(p=>-p.y>=p.d*Math.cos(Math.PI/12)).map(p=>p.d));
   return {rays,echoes,ahead};
 }
 
 export function lidarSummary(value:unknown, state?:Record<string,number>) {
   const lidar=value as {healthy?:boolean;scan?:{points?:unknown[]}}|undefined;
-  const {rays,echoes,ahead}=scanGeometry(lidar?.scan?.points,state?.["left_shoulder_pan.pos"],state?.["right_shoulder_pan.pos"]);
-  if(!rays.length || !lidar?.healthy)return null;
-  const display=rays.filter(p=>!echoes.has(p));
+  if (!lidar?.healthy) return null;
+  const {rays,echoes,ahead}=scanGeometry(lidar.scan?.points,state?.["left_shoulder_pan.pos"],state?.["right_shoulder_pan.pos"]);
+  if (!rays.length) return null;
+  let displayedNearPoints=0, nearest=Infinity;
+  for (const p of rays) {
+    if (echoes.has(p)) continue;
+    if (p.d<.5) displayedNearPoints++;
+    if (p.d<nearest) nearest=p.d;
+  }
   return {rawPoints:rays.length, forwardMeters:Number.isFinite(ahead)?ahead:null,
-    displayedNearPoints:display.filter(p=>p.d<.5).length,
-    displayedNearestMeters:display.length?Math.min(...display.map(p=>p.d)):null};
+    displayedNearPoints, displayedNearestMeters:Number.isFinite(nearest)?nearest:null};
 }
 
 export function LidarView({value,fresh,zoom,leftPan,rightPan}:{value:unknown;fresh:boolean;zoom?:{range:number};leftPan?:number;rightPan?:number}) {
@@ -173,20 +185,23 @@ export function LidarView({value,fresh,zoom,leftPan,rightPan}:{value:unknown;fre
   const [expanded,setExpanded]=useState(false);
   const raw=lidar?.scan?.points;
   const [showRaw,setRaw]=useState(false);
-  const {rays,echoes,ahead}=scanGeometry(raw,leftPan,rightPan);
-  // Two round-capped paths replace up to 1,440 SVG elements per plot.
-  // Draw nearby returns last and keep distances at full precision for labels.
-  let farPath="", nearPath="", nearCount=0;
-  let nearest: (typeof rays)[number] | undefined;
-  for (const p of rays) {
-    if ((!showRaw && echoes.has(p)) || p.d>range) continue;
-    const dot="M"+(p.x*100/range).toFixed(2)+" "+(p.y*100/range).toFixed(2)+"h.01";
-    if (p.d<.5) {
-      nearPath+=dot;
-      nearCount++;
-      if (!nearest || p.d<nearest.d) nearest=p;
-    } else farPath+=dot;
-  }
+  const {rays,echoes,ahead}=useMemo(()=>scanGeometry(raw,leftPan,rightPan),[raw,leftPan,rightPan]);
+  const {farPath,nearPath,nearCount,nearest}=useMemo(()=>{
+    // Two round-capped paths replace up to 1,440 SVG elements per plot.
+    // Draw nearby returns last and keep distances at full precision for labels.
+    let farPath="", nearPath="", nearCount=0;
+    let nearest: (typeof rays)[number] | undefined;
+    for (const p of rays) {
+      if ((!showRaw && echoes.has(p)) || p.d>range) continue;
+      const dot="M"+(p.x*100/range).toFixed(2)+" "+(p.y*100/range).toFixed(2)+"h.01";
+      if (p.d<.5) {
+        nearPath+=dot;
+        nearCount++;
+        if (!nearest || p.d<nearest.d) nearest=p;
+      } else farPath+=dot;
+    }
+    return {farPath,nearPath,nearCount,nearest};
+  },[rays,echoes,range,showRaw]);
   const status=!rays.length?"No scan":fresh && lidar?.healthy?"Live":"Last scan";
   // Forward readout always uses the original scan.
   const distance=Number.isFinite(ahead)?(ahead<1?Math.round(ahead*100)+" cm":ahead.toFixed(2)+" m"):"—";

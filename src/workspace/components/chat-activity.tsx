@@ -1,5 +1,5 @@
 "use client";
-import {useMemo,useState} from "react";
+import {memo,useMemo,useState} from "react";
 import {Activity,ChevronDown,Search,TextQuote} from "lucide-react";
 import {HarnessTrace} from "../harness/trace";
 import Image from "next/image";
@@ -48,7 +48,7 @@ function TraceRow({message,searching}:{message:Message;searching:boolean}) {
   </details>;
 }
 
-export function Conversation({messages,model}:{messages:Message[];model?:string}){
+export const Conversation=memo(function Conversation({messages,model}:{messages:Message[];model?:string}){
   const [query,setQuery]=useState("");
   const rows=useMemo(()=>messages.map(m=>({message:m,index:[m.text,m.phase,m.model].join(" ").toLowerCase().replaceAll("_"," ")})),[messages]);
   const words=query.trim().toLowerCase().replaceAll("_"," ").split(/\s+/).filter(Boolean);
@@ -69,4 +69,4 @@ export function Conversation({messages,model}:{messages:Message[];model?:string}
       </>}
     </div></div>)}
   </>;
-}
+});

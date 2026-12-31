@@ -1,0 +1,30 @@
+.selected.selected {
+  outline: 2px solid var(--accent, #ff9d53);
+  outline-offset: -2px;
+}
+
+button.toggle {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: #fff;
+  border: 1px solid #ffffff3d;
+  border-radius: 7px;
+  background: #09111bd9;
+  cursor: pointer;
+}
+
+button.toggle:hover, button.toggle:focus-visible {
+  border-color: #ffb47c;
+}
+
+button.toggle[aria-pressed="true"] {
+  color: #21150a;
+  background: #ffa15f;
+  border-color: #ffa15f;
+}

@@ -1,5 +1,5 @@
 import {expect, test} from "bun:test";
-import {alcoveReturns} from "../../src/workspace/components/manual-instruments";
+import {alcoveReturns,lidarSummary} from "../../src/workspace/components/manual-instruments";
 
 // Near returns from a stationary scan with the left shoulder at -35.13.
 const raw = [
@@ -95,4 +95,16 @@ test("only weak, adjacent right-edge returns are part of the alcove",()=>{
     expect(filtered.has(object)).toBe(false);
     expect(alcoveReturns([preceding,edge],-35.13).has(edge)).toBe(false);
   }
+});
+
+test("scan summaries separate visible returns from raw distances",()=>{
+  const state={"left_shoulder_pan.pos":-35.13};
+  const sample=(points:unknown)=>lidarSummary({healthy:true,scan:{points}},state);
+  expect(sample(raw)).toEqual({rawPoints:raw.length,forwardMeters:null,
+    displayedNearPoints:0,displayedNearestMeters:null});
+  expect(sample([...raw,[270,.5],[180,.2],[271,.9],null,[0,0],[NaN,1]])).toEqual({
+    rawPoints:raw.length+3,forwardMeters:.5,displayedNearPoints:1,displayedNearestMeters:.2});
+  expect(sample([[0,Infinity],[0,-1]])).toBeNull();
+  expect(lidarSummary({healthy:false,scan:{points:raw}},state)).toBeNull();
+  expect(sample([...Array(1440).fill([270,1]),[270,.1]])?.forwardMeters).toBe(1);
 });

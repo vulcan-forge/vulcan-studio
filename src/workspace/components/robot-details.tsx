@@ -1,4 +1,8 @@
 "use client";
+import { Pin } from "lucide-react";
+import { CameraDiagnostics, monitorPreview } from "./camera-diagnostics";
+import styles from "./camera-priority.module.css";
+import { currentPreview, previewPacer, readPreview } from "../lib/camera-preview";
 import {robotAccess} from "../../../packages/sdk/connector";
 import {FollowButton,FollowPanel} from "./follow-panel";
 import { RobotAudio } from "./robot-audio";
@@ -17,40 +21,167 @@ import { HarnessPanel } from "../harness/panel";
 import { Teleoperator } from "./teleoperator";
 import { RobotRequired } from "./robot-required";
 import { BackButton } from "./back-button";
-import Image from "next/image";
 import { useManualDrive } from "../hooks/use-manual-drive";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bot, Box, Camera, ChevronDown, Eye, Gauge, Pause, Play, Radio, RotateCcw, RotateCw, Settings2, Unplug } from "./icons";
 import type { useRobotWorkspace } from "../hooks/use-robot-workspace";
 import { robotTool } from "../lib/robot-runtime";
 
 type Workspace = ReturnType<typeof useRobotWorkspace>;
 const label = (value: string) => value.replaceAll("_", " ").replace(/^./, c => c.toUpperCase());
-function CameraFeed({ id, name, active, still=false }: { id: string; name: string; active: boolean; still?:boolean }) {
-  const [frame, setFrame] = useState<{ jpegBase64: string; observedAt: number } | null>(null);
-  const [error, setError] = useState("");
+const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, priority=false, select }: {
+  id: string; name: string; active: boolean; still?:boolean; priority?:boolean; select?:(name:string)=>void;
+}) {
+  const [pace] = useState(previewPacer);
+  useEffect(() => { pace.prioritize(priority); }, [pace, priority]);
+  const tile = useRef<HTMLElement>(null);
+  const image = useRef<HTMLImageElement>(null);
+  const previous = useRef<string | undefined>(undefined);
+  const url = useRef<string | undefined>(undefined);
+  useEffect(() => () => {
+    if (url.current) URL.revokeObjectURL(url.current);
+    url.current = undefined;
+  }, []);
+  const clock = useRef<HTMLTimeElement>(null);
+  const [hasFrame, setHasFrame] = useState(false);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController(); let timer: ReturnType<typeof setTimeout>;
+    if (!active || !tile.current) return;
+    const controller = new AbortController();
+    const observerSupported = typeof IntersectionObserver !== "undefined";
+    let visible = still || !observerSupported;
+    let inFlight = false;
+    let finished = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let retry = 500;
+    let lastSecond = -1;
+    const stats = still ? undefined : monitorPreview(id, name);
+    let lastShown = -Infinity;
+    let generation = 0;
+    let frameId: string | undefined;
+    const ready = () => !controller.signal.aborted && !document.hidden && visible && !finished;
     const next = async () => {
-      if (document.hidden) { setError("Paused"); timer = setTimeout(() => void next(), 1000); return; }
+      if (!ready() || inFlight) return;
+      inFlight = true;
+      const start = performance.now();
+      const issued = generation;
+      let bytes = 0;
+      let delay = retry;
       try {
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(1800)]);
-        const data = await robotTool<{ jpegBase64: string; observedAt: number }>(id, "get_robot_camera", { camera: name }, signal);
-        signal.throwIfAborted();
-        if (!controller.signal.aborted) { setFrame(data); setError(""); }
-      } catch (e) { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : String(e)); }
-      finally { if (!still && !controller.signal.aborted) timer = setTimeout(() => void next(), 500); }
+        const displayed = !!image.current?.complete && image.current.naturalWidth > 0;
+        const known = displayed ? frameId : undefined;
+        const data = await readPreview(id, name, known, still, signal, pace.targetFps());
+        bytes = data.jpeg?.size ?? data.jpegBase64?.length ?? 0;
+        const obsolete = () => {
+          signal.throwIfAborted();
+          const hidden = issued !== generation || !ready();
+          // Browser fallback timestamps can be on a different machine.
+          if (!hidden && (still || (!data.frameId && performance.now()-start < 500) ||
+              (data.frameId && currentPreview(data.observedAt, lastShown, Date.now())))) return false;
+          const elapsed = performance.now()-start;
+          stats?.record("skipped", elapsed, bytes);
+          if (!hidden) setFailed(true);
+          delay = hidden ? 1 : pace.delay(elapsed, bytes, false);
+          return true;
+        };
+        if (obsolete() || !image.current) return;
+        let unchanged = !!data.unchanged;
+        if (unchanged) {
+          if (!known || data.frameId !== known) throw new Error("Camera preview is out of sync.");
+        } else {
+          if (!data.jpeg && !data.jpegBase64) throw new Error("Missing camera image.");
+          unchanged = displayed && !data.jpeg && previous.current === data.jpegBase64;
+          if (!unchanged) {
+            // Decode before replacing the last good image. Never queue a
+            // second read while the current JPEG is being decoded.
+            const nextUrl = data.jpeg ? URL.createObjectURL(data.jpeg) : undefined;
+            const candidate = new window.Image();
+            try {
+              candidate.src = nextUrl ?? "data:image/jpeg;base64," + data.jpegBase64;
+              await candidate.decode();
+              if (obsolete() || !image.current) return;
+              image.current.src = candidate.src;
+              if (url.current) URL.revokeObjectURL(url.current);
+              url.current = nextUrl;
+            } finally {
+              if (nextUrl && url.current !== nextUrl) URL.revokeObjectURL(nextUrl);
+            }
+          }
+          frameId = data.frameId;
+          previous.current = data.frameId ? undefined : data.jpegBase64;
+        }
+        const elapsed = performance.now() - start;
+        stats?.record(unchanged ? "unchanged" : "shown", elapsed, bytes, data.observedAt);
+        lastShown = data.observedAt;
+        delay = pace.delay(elapsed, bytes, unchanged);
+        const second = Math.floor(data.observedAt);
+        if (clock.current && second !== lastSecond) {
+          clock.current.textContent = new Date(second * 1000).toLocaleTimeString();
+          lastSecond = second;
+        }
+        setHasFrame(true);
+        setFailed(false);
+        retry = 500;
+        finished = still;
+      } catch {
+        frameId = undefined;
+        if (ready() && issued === generation) {
+          stats?.record("error", performance.now()-start, bytes);
+          setFailed(true);
+          finished = still;
+          delay = retry;
+          retry = Math.min(4000, retry * 2);
+        }
+      } finally {
+        inFlight = false;
+        if (ready()) timer = setTimeout(next, delay);
+      }
     };
-    void next(); return () => { controller.abort(); clearTimeout(timer); };
-  }, [id, name, active, still]);
-  const quiet=useLinkGrace(id, active && !!frame && !error);
-  return <article className="robot-camera-tile" aria-label={`${label(name)} camera`}>
-    {frame ? <Image fill unoptimized sizes="(max-width: 700px) 50vw, 480px" src={`data:image/jpeg;base64,${frame.jpegBase64}`} alt={`${label(name)} robot camera`} /> : <div className="robot-camera-placeholder"><Camera size={26} /><span>{active ? "Waiting for a frame" : "Camera paused"}</span></div>}
+    const resume = () => {
+      clearTimeout(timer);
+      if (finished || controller.signal.aborted) return;
+      generation++;
+      pace.visible(!still && ready());
+      if (ready()) void next();
+      else setFailed(true);
+    };
+    const observer = !still && observerSupported ? new IntersectionObserver(entries => {
+      const entry = entries[entries.length - 1];
+      if (!entry || visible === entry.isIntersecting) return;
+      visible = entry.isIntersecting;
+      resume();
+    }) : null;
+    observer?.observe(tile.current);
+    document.addEventListener("visibilitychange", resume);
+    if (!observer) resume();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      stats?.close();
+      pace.visible(false);
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [id, name, active, still, pace]);
+  const quiet = useLinkGrace(id, active && hasFrame && !failed);
+  const showTime = hasFrame && (quiet || (active && !failed));
+  return <article ref={tile} className={priority ? "robot-camera-tile "+styles.selected : "robot-camera-tile"} aria-label={`${label(name)} camera`}>
+    {/* Native image updates avoid routing each JPEG through Next's image component. */}
+    {/* eslint-disable-next-line @next/next/no-img-element */}
+    <img ref={image} hidden={!hasFrame} decoding="async" alt={label(name)+" robot camera"} />
+    {!hasFrame && <div className="robot-camera-placeholder"><Camera size={26} /><span>{active ? "Waiting for a frame" : "Camera paused"}</span></div>}
     <span className="robot-camera-name"><Camera size={12} />{label(name)}</span>
-    <span className="robot-camera-freshness">{frame && quiet ? new Date(frame.observedAt * 1000).toLocaleTimeString() : frame && (error || !active) ? "Last frame · stale" : error ? "Feed unavailable" : !active ? "Paused" : frame ? new Date(frame.observedAt * 1000).toLocaleTimeString() : "Connecting"}</span>
+    {select && (active || priority) && <button type="button" className={styles.toggle}
+      aria-pressed={priority} aria-label={"Prioritize "+label(name)+" camera"}
+      title={priority ? "Restore equal camera rates" : "Give this camera more frames"}
+      onClick={()=>select(priority ? "all" : name)}><Pin size={14} aria-hidden="true"/></button>}
+    <span className="robot-camera-freshness">
+      <time ref={clock} hidden={!showTime} />
+      {!showTime && <span>{hasFrame ? "Last frame · stale" : !active ? "Paused" : failed ? "Feed unavailable" : "Connecting"}</span>}
+    </span>
   </article>;
-}
+});
 function LeRobotControls({ w }: { w: Workspace }) {
   const [mode, setMode] = useState("teleop");
   const [scanning,setScanning]=useState(false);
@@ -264,6 +395,7 @@ function ConnectedRobotDetails({ w, onPackages }: { w: Workspace; onPackages: ()
             {section==="images"&&<button className="robot-subtle" disabled={!runtime.fresh} onClick={()=>setPhoto(v=>v+1)}>Refresh snapshots</button>}
           </div>
           {!cameras.some(c=>feed==="all"||feed===c.name)&&<p className="robot-note">No matching camera reported.</p>}
+          {section==="cameras" && <CameraDiagnostics robotId={w.selected!}/>}
           <div className="robot-camera-grid">{(section==="cameras" && feed==="all"
             ? [...defaults.map(name => cameras.find(c=>c.name===name) || {name,imageAvailable:false}), ...cameras.filter(c=>!defaults.includes(c.name))]
             : cameras).filter(c=>feed==="all"||feed===c.name).map(c=>
@@ -286,9 +418,10 @@ function ConnectedRobotDetails({ w, onPackages }: { w: Workspace; onPackages: ()
           <RobotPackages compact key={w.selected} w={w} onPackages={onPackages}/>
           </div>
           {w.studio.follow && rightOpen && <FollowPanel key={w.studio.follow.id+connection?.linkEpoch} w={w}/>}
+          {preview && !w.studio.follow && <CameraDiagnostics robotId={w.selected!}/>}
           {preview && !w.studio.follow && <div className="robot-camera-grid">
             {[...defaults.map(name=>cameras.find(c=>c.name===name)||{name,imageAvailable:false}),...cameras.filter(c=>!defaults.includes(c.name))].map(c=>
-              <CameraFeed key={JSON.stringify([w.selected,c.name])} id={w.selected!} name={c.name} active={runtime.fresh&&c.imageAvailable}/>)}
+              <CameraFeed key={JSON.stringify([w.selected,c.name])} id={w.selected!} name={c.name} priority={feed===c.name} select={setFeed} active={runtime.fresh&&c.imageAvailable}/>)}
             <LidarView leftPan={connection?.observation?.state?.["left_shoulder_pan.pos"]} rightPan={connection?.observation?.state?.["right_shoulder_pan.pos"]} zoom={w.studio.zoom} value={lidar} fresh={runtime.fresh}/>
           </div>}
           </>}

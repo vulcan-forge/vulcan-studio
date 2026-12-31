@@ -5,9 +5,12 @@ import { robotTool } from "../lib/robot-runtime";
 export function useManualDrive(robotId: string | null, enabled: boolean, speed: number, onError: (error: string) => void, epoch?: string) {
   const current = useRef({ robotId, enabled, speed, onError }); current.current = { robotId, enabled, speed, onError };
   const control = useRef({ id: "", sequence: 0, direction: "", epoch: undefined as string | undefined, robotId: "", inFlight: false, lastSend: 0, trip: null as {speed:number;deadline:number;background:boolean}|null });
+  const renewal = useRef<ReturnType<typeof setInterval> | null>(null);
   const release = useCallback(() => {
     const c = control.current;
     if (!c.direction) return;
+    if (renewal.current !== null) clearInterval(renewal.current);
+    renewal.current = null;
     c.direction = "";
     c.trip = null;
     c.lastSend = 0;
@@ -46,16 +49,16 @@ export function useManualDrive(robotId: string | null, enabled: boolean, speed: 
     if (c.direction && (c.trip || c.direction !== direction)) release();
     if (!c.id) c.id = crypto.randomUUID();
     if (!c.direction) c.epoch = epoch;
-    c.robotId = state.robotId; c.direction = direction; renew();
+    c.robotId = state.robotId; c.direction = direction;
+    // Background trips use the native clock and Windows unlock checks.
+    if (!c.trip?.background && renewal.current === null) renewal.current = setInterval(renew, 140);
+    renew();
   }, [release, renew, epoch]);
   useEffect(() => {
-    // Background trips renew on the native clock after checking Windows
-    // is unlocked. Do not also let a throttled interval renew those trips.
-    const timer = setInterval(()=>{if(!control.current.trip?.background)renew();}, 140);
     const hidden = () => { if (document.hidden) releaseManual(); };
     window.addEventListener("blur", releaseManual); document.addEventListener("visibilitychange", hidden);
-    return () => { clearInterval(timer); release(); window.removeEventListener("blur", releaseManual); document.removeEventListener("visibilitychange", hidden); };
-  }, [release, releaseManual, renew]);
+    return () => { release(); window.removeEventListener("blur", releaseManual); document.removeEventListener("visibilitychange", hidden); };
+  }, [release, releaseManual]);
   useEffect(() => { if (!enabled) release(); }, [enabled, release]);
   useEffect(() => () => release(), [robotId, epoch, release]);
   function startMove(direction:string,speed:number,deadline:number,background=false){

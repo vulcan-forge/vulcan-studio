@@ -115,6 +115,41 @@ focus stops the movement. Stop disarms actions, requiring explicit re-enabling o
 owned by another source remains view-only. Legacy protocol 0 remains
 observable. A Stop action remains available when observations go stale.
 
+### Camera performance
+
+In **Controls**, use the pin on a camera tile to give that view more frames.
+Pin it again to share the budget equally. With five visible feeds the pinned
+camera targets 12 FPS and the other four target 3 FPS each. Actual rates
+depend on scene changes, the connection and how fast Studio decodes each frame.
+Sourccey Kiosk with the updated Universal Robot Connector can also reduce Wi-Fi traffic and lower preview
+resolution during congestion. Photos still require a fresh full-size image.
+
+Open **Controls → Camera performance** while a live preview is visible.
+The panel samples once per second and keeps the last five intervals.
+Collapsing the panel or hiding Studio stops sampling and clears the counters.
+Opening it adds no camera requests. The counters stay local and hold no images.
+
+| Metric | What it measures |
+| --- | --- |
+| FPS | New images displayed per second. A stationary feed can show 0 FPS while continuing to report fresh observations. |
+| KiB/s | Preview image payload received by the UI, excluding metadata. This measures the local preview transfer. The robot may send more data over Wi-Fi. |
+| Load | Mean time to request and decode a displayed image. |
+| Age | Time since the latest accepted observation, including a repeat. It uses the bridge timestamp and cannot measure sensor exposure latency. |
+| Repeats | Responses confirming the same image. |
+| Skips | Frames the preview deliberately skipped. The preview cannot count losses earlier in the network. |
+| Errors | Preview reads or decodes that failed. |
+
+To compare configurations, keep the same cameras visible and use a scene with
+continuous movement. Wait five seconds before reading the table. The developer
+benchmark below measures only the cost of recording and summarizing 25,000
+synthetic updates across five feeds. It reports the median of nine runs.
+
+```powershell
+$env:VULCAN_BENCH_PREVIEW = "1"
+bun test tests/frontend/preview-metrics.test.ts
+Remove-Item Env:VULCAN_BENCH_PREVIEW
+```
+
 ### Camera teleoperation
 
 Connect a LAN robot and open **Controls → Teleoperator → Camera teleoperator**.
