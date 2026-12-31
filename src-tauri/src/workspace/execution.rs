@@ -493,16 +493,20 @@ async fn live_for(robot: &Value, compact: bool) -> Result<Value, String> {
         .ok_or("Robot observation link is unavailable. Reconnect the robot.".into())
 }
 fn camera_request(id: &str, ip: &str, args: &Value) -> Result<Value, String> {
-    if !history().get(id).is_some_and(|h| h.connected && h.ip.as_deref() == Some(ip)) {
-        return Err("Connect this robot first".into());
-    }
-    Ok(json!({"ipAddress":ip,"camera":args["camera"],"ifFrameId":args["if_frame_id"]}))
+    let entries = history();
+    let endpoint = entries.get(id).filter(|h| h.connected && h.ip.as_deref() == Some(ip))
+        .and_then(|h| h.endpoint.as_ref()).ok_or("Connect this robot first")?;
+    Ok(json!({"ipAddress":ip,"camera":args["camera"],"ifFrameId":args["if_frame_id"],
+              "deviceId":endpoint["deviceId"]}))
 }
 
-pub(super) async fn binary_preview(robot: &Value, args: &Value, target_fps: Option<u8>) -> Result<Vec<u8>, String> {
+pub(super) async fn binary_preview(robot: &Value, args: &Value, target_fps: Option<u8>,
+                                   after: Option<u64>, interval: u16) -> Result<Vec<u8>, String> {
     validate("get_robot_camera", args)?;
     let (id, ip) = target(robot)?;
     let mut request = camera_request(id, ip, args)?;
+    request["afterSample"] = json!(after);
+    request["minIntervalMs"] = json!(interval);
     if history().get(id).is_some_and(|h| h.active.is_none()) {
         request["targetFps"] = json!(target_fps.map(|fps| fps.clamp(1, 15)));
     }

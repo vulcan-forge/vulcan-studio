@@ -2,7 +2,11 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { robotTool } from "./robot-runtime";
 import { desktopInfo } from "./transport";
 
+export type PreviewCursor = { afterSample: string; minIntervalMs: number };
+
 type Preview = {
+  // Only a native binary response can opt into the next-sample wait.
+  event?: { sampleId: string; waitMs: number; clockErrorMs?: number };
   observedAt: number;
   frameId?: string;
   unchanged?: boolean;
@@ -11,7 +15,7 @@ type Preview = {
 };
 
 const decoder = new TextDecoder();
-export function parsePreview(packet: ArrayBuffer, camera: string, known?: string): Preview {
+export function parsePreview(packet: ArrayBuffer, camera: string, known?: string, afterSample?: string): Preview {
   const bytes = new Uint8Array(packet);
   const end = bytes.subarray(0, 2048).indexOf(10);
   if (end <= 0) throw new Error("Missing preview metadata.");
@@ -20,7 +24,17 @@ export function parsePreview(packet: ArrayBuffer, camera: string, known?: string
       typeof info.frameId !== "string" || !/^[a-f0-9]{32}$/.test(info.frameId))
     throw new Error("Invalid camera metadata.");
   const frame = bytes.subarray(end + 1);
-  const metadata = {observedAt: info.observedAt, frameId: info.frameId};
+  const metadata: Preview = {observedAt: info.observedAt, frameId: info.frameId};
+  if (info.eventDriven === true) {
+    // An identical JPEG may represent a new capture. Advance by capture
+    // sequence, independently of whether another decode is needed.
+    if (typeof info.sampleId !== "string" || !/^[0-9]{1,20}$/.test(info.sampleId) ||
+        info.sampleId === afterSample || !Number.isFinite(info.waitMs) || info.waitMs < 0)
+      throw new Error("Invalid camera sample.");
+    metadata.event = {sampleId: info.sampleId, waitMs: info.waitMs};
+    if (Number.isFinite(info.clockErrorMs) && info.clockErrorMs >= 0)
+      metadata.event.clockErrorMs = info.clockErrorMs;
+  }
   if (info.unchanged === true) {
     if (frame.length || info.frameId !== known) throw new Error("Unmatched camera frame.");
     return {...metadata, unchanged: true};
@@ -34,7 +48,8 @@ export function parsePreview(packet: ArrayBuffer, camera: string, known?: string
 // Cache only the desktop capability. No socket token or image is shared.
 let binaryAvailable: Promise<boolean> | undefined;
 export async function readPreview(robotId: string, camera: string, known: string | undefined,
-                                  still: boolean, signal: AbortSignal, targetFps?: number): Promise<Preview> {
+                                  still: boolean, signal: AbortSignal, targetFps?: number,
+                                  cursor?: PreviewCursor): Promise<Preview> {
   signal.throwIfAborted();
   const desktop = !still && isTauri();
   if (desktop && await (binaryAvailable ??= desktopInfo().then(info => info.binaryPreview === true).catch(() => false))) {
@@ -42,21 +57,29 @@ export async function readPreview(robotId: string, camera: string, known: string
     try {
       const packet = await invoke<ArrayBuffer>("workspace_camera_frame", {
         robotId, camera, ifFrameId: known ?? "initial", targetFps,
+        afterSample: cursor?.afterSample, minIntervalMs: cursor?.minIntervalMs ?? 0,
       });
       signal.throwIfAborted();
-      return parsePreview(packet, camera, known);
+      return parsePreview(packet, camera, known, cursor?.afterSample);
     } catch (error) {
       // Only a legacy worker may fall back. Never retry a denied or stale read.
       if (error !== "Binary preview unavailable") throw error;
       binaryAvailable = Promise.resolve(false);
     }
   }
-  return robotTool<Preview>(robotId, "get_robot_camera", {
+  const {observedAt, frameId, unchanged, jpegBase64} = await robotTool<Preview>(robotId, "get_robot_camera", {
     camera, ...(desktop ? {if_frame_id: known ?? "initial"} : {}),
   }, signal);
+  return {observedAt, frameId, unchanged, jpegBase64};
 }
 
-// Native observation times are stamped in the desktop bridge. Re-check at
+// Waiting for a capture is idle time, not transfer or decode work. Charging
+// that interval to the pacer would make slow sources progressively slower.
+export function previewLoadMs(elapsedMs: number, waitMs = 0) {
+  return Math.max(0, elapsedMs - waitMs);
+}
+
+// Native observation times use the desktop clock. Re-check at
 // presentation, since a frame can expire while in IPC or being decoded.
 export function currentPreview(observedAt: number, lastShown: number, nowMs: number) {
   const age = nowMs - observedAt * 1000;

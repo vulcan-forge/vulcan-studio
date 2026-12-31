@@ -47,7 +47,63 @@ Old protocol 3 hosts without a profile retain their existing behavior. They
 do not gain these identity and grant checks. Profiled shared kiosk sessions
 require bound LAN commands. A legacy client cannot acquire such a lease.
 
-## Optional LAN preview rates
+## Native camera stream
+
+On the standard 5555/5556 LAN ports the Kiosk can advertise
+`telemetry.capabilities.native_camera_v1` alongside the existing verified
+profile. Studio opens TCP 5559 on the same private IPv4 address. There is
+one camera connection per robot. No tool or webview supplies a socket
+endpoint. Use the same trusted LAN as protocol 3. The connector binding
+detects mismatches and restarts but does not authenticate a network peer.
+
+The desktop sends a bounded ASCII line with the negotiated binding,
+rates, a strictly increasing decimal nonce and a newline. For example
+
+    device:boot:revision preview front_left:12,wrist_left:3 1
+    device:boot:revision preview - 2
+
+A dash requests no JPEGs. Studio renews every 750 ms, and a read after idle
+wakes the sender immediately. Hidden tiles stop renewing individual rates.
+The host acknowledges each nonce with an empty batch. On handoff it sets
+`telemetry.native_camera_active` on the ordinary observation channel.
+Camera bytes now go to Rust alone. Python continues handling connector
+lifecycle, control, non-image observations and compatibility with older
+hosts. A disconnected or expired stream returns to protocol 3. A changed
+binding, epoch, or unhealthy sensor invalidates the corresponding frames.
+
+Each batch starts with a four-byte big-endian header length (1 to 4096),
+then UTF-8 JSON and the JPEG bytes in listed order. The header carries
+`binding`, `nonce`, `receivedMs`, `sentMs` and `frames`. Each of up to five
+unique built-in camera names has `name`, `capturedMs`, `preview` and `bytes`
+(4 to 1 MiB). Only a full-size JPEG can replace the snapshot slot.
+Reduced previews retain the original capture time. No motor action or
+permission grant is accepted on this connection.
+
+Timestamps use a common monotonic clock on the Kiosk. Studio subtracts
+host processing from each acknowledgement round trip and estimates the
+clock offset using half the remaining delay, favoring recent low-delay
+samples. It includes two milliseconds for timestamp rounding in its
+uncertainty estimate. Frames that might be 500 ms old are rejected.
+The desktop retains only the latest sample plus a fresh original per
+camera. Capture IDs and image IDs are separate so repeated bytes can
+refresh an observation without another image decode.
+
+### Test the native path
+
+Compile the Kiosk fixture in its robot directory with
+`cargo test --locked --test native_camera --no-run`. Set
+`KIOSK_CAMERA_FIXTURE` to the resulting test executable. From Studio run
+
+```sh
+cargo test --locked --manifest-path src-tauri/Cargo.toml --bin VulcanStudio kiosk_native_camera_loopback -- --ignored --nocapture
+```
+
+This opt-in test uses a random loopback port, five synthetic sources and
+the Rust camera client. The reported capture-to-reply time excludes
+hardware capture, Wi-Fi and rendering. Use Camera performance for the
+live desktop measurement.
+
+## Legacy LAN preview rates
 
 The Kiosk host advertises `preview_v1: true` alongside `connector` in
 `telemetry.capabilities`. The connector profile remains unchanged. On the

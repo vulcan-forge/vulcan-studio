@@ -45,6 +45,7 @@ function PreviewStats({ robotId }: { robotId: string }) {
           <th scope="col">Camera</th>
           <th scope="col">FPS</th>
           <th scope="col">KiB/s</th>
+          <th scope="col" title="Estimated capture to display time at the 95th percentile">P95 latency</th>
           <th scope="col">Load</th>
           <th scope="col">Age</th>
           <th scope="col">Repeats</th>
@@ -56,6 +57,7 @@ function PreviewStats({ robotId }: { robotId: string }) {
             <th scope="row" title={row.name}>{row.name.replaceAll("_", " ")}</th>
             <td>{row.fps.toFixed(1)}</td>
             <td>{Math.round(row.kibPerSecond)}</td>
+            <td>{milliseconds(row.p95Ms)}{row.clockErrorMs !== null && <span> ± {Math.ceil(row.clockErrorMs)} ms</span>}</td>
             <td>{milliseconds(row.meanMs)}</td>
             <td>{milliseconds(row.ageMs)}</td>
             <td>{row.repeats}</td>
@@ -65,8 +67,9 @@ function PreviewStats({ robotId }: { robotId: string }) {
         ))}</tbody>
       </table>
     </div>
-    <p>Last 5 seconds · FPS counts new images. Load averages request and decode time.
-      Age uses the latest observation, including repeats.</p>
+    <p>Last 5 seconds · P95 estimates camera capture to the next paint for new images.
+      ± shows clock uncertainty. Load excludes time waiting for a capture.
+      Age includes repeats.</p>
   </>;
 }
 

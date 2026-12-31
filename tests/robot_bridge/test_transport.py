@@ -41,6 +41,7 @@ class Host:
         self.profile = None
         self.rotate = False
         self.preview = False
+        self.native = None
         self.front_ok = True
         self.actions = []
         self.control = {"actions_enabled": True, "owner": None}
@@ -104,6 +105,17 @@ class Host:
                     state.telemetry_json = json.dumps(telemetry)
                     body = b"reduced"
                 state.cameras.add(name="wrist" if self.rotate else "front", image_data=b"\xff\xd8" + body + b"\xff\xd9")
+                native = self.native
+                if native is not None:
+                    telemetry = json.loads(state.telemetry_json)
+                    telemetry["capabilities"]["native_camera_v1"] = True
+                    telemetry["cameras"] = {"front_left": {"healthy": self.front_ok}}
+                    if native:
+                        telemetry["native_camera_active"] = True
+                        state.ClearField("cameras")
+                    else:
+                        state.cameras[0].name = "front_left"
+                    state.telemetry_json = json.dumps(telemetry)
                 try:
                     observation.send(state.SerializeToString(), zmq.NOBLOCK)
                 except zmq.Again:
@@ -123,8 +135,26 @@ class Host:
 
 
 class Worker:
-    def __init__(self):
-        self.process = subprocess.Popen([sys.executable, "-u", "-B", str(ROOT / "scripts/robot_bridge/worker.py")],
+    def __init__(self, mapped_host=None):
+        script = str(ROOT / "scripts/robot_bridge/worker.py")
+        command = [sys.executable, "-u", "-B", script]
+        if mapped_host:
+            # Exercise the actual default-port negotiation on random local
+            # sockets. No connection to an installed host or fixed test port.
+            command = [sys.executable, "-u", "-B", "-c", """
+import runpy, sys, zmq
+from pathlib import Path
+target, ip, commands, observations = sys.argv[1:]
+ports = {"tcp://" + ip + ":5555": commands, "tcp://" + ip + ":5556": observations}
+connect = zmq.Socket.connect
+def local(sock, endpoint):
+    return connect(sock, "tcp://" + ip + ":" + ports[endpoint]) if endpoint.startswith("tcp:") else connect(sock, endpoint)
+zmq.Socket.connect = local
+sys.path.insert(0, str(Path(target).parent))
+runpy.run_path(target, run_name="__main__")
+""", script, mapped_host.ip, str(mapped_host.command_port), str(mapped_host.observation_port)]
+        self.camera_links = queue.Queue()
+        self.process = subprocess.Popen(command,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.responses = queue.Queue()
         self.reader = threading.Thread(target=self.read_replies, daemon=True)
@@ -135,6 +165,9 @@ class Worker:
         stream = self.process.stdout.buffer
         for line in stream:
             reply = json.loads(line)
+            if reply["id"] == "@camera":
+                self.camera_links.put(reply["data"])
+                continue
             if "binaryBytes" in reply:
                 reply["data"]["jpeg"] = stream.read(reply["binaryBytes"])
             self.responses.put(reply)
@@ -157,6 +190,51 @@ class Worker:
         except (BrokenPipeError, subprocess.TimeoutExpired):
             self.process.kill()
             self.process.wait()
+
+
+def test_native_camera_handoff_keeps_health_and_fences_link_changes():
+    host = Host()
+    host.profile = dict(version=1, boot="first", device="bench", revision="r1", parts=[])
+    host.native = False
+    worker = Worker(mapped_host=host)
+    try:
+        result = worker.request("connect", ipAddress=host.ip, deviceId="bench", commandPort=5555,
+                                observationPort=5556, nativeCamera=True)
+        assert result["ok"]
+        epoch = result["data"]["connection"]["linkEpoch"]
+
+        def next_link(condition):
+            for _ in range(20):
+                event = worker.camera_links.get(timeout=2)
+                if condition(event):
+                    return event
+            pytest.fail("Missing native camera transition")
+
+        offer = next_link(lambda event: not event["active"])
+        assert offer["binding"] == "bench:first:r1" and offer["epoch"] == epoch
+        assert offer["healthy"] == ["front_left"]
+        request = dict(ipAddress=host.ip, camera="front_left", requiredEpoch=epoch)
+        assert worker.request("camera", **request)["ok"]
+        host.native = True
+        next_link(lambda event: event["active"])
+        live = worker.request("status")["data"]["connections"][0]
+        assert live["observation"]["cameras"] == [{"name":"front_left","imageAvailable":True,"jpegBytes":0}]
+        assert not worker.request("camera", **request)["ok"]
+        host.front_ok = False
+        next_link(lambda event: not event["healthy"])
+        host.front_ok = True
+        host.native = False
+        next_link(lambda event: not event["active"] and event["healthy"])
+        assert worker.request("camera", **request)["ok"]
+        assert not worker.request("camera", **dict(request, requiredEpoch="old"))["ok"]
+        assert not worker.request("camera", **dict(request, deviceId="wrong"))["ok"]
+        host.profile = dict(host.profile, boot="second")
+        next_link(lambda event: event.get("closed"))
+        assert not worker.request("camera", **request)["ok"]
+        assert not host.actions
+    finally:
+        worker.close()
+        host.close()
 
 
 @pytest.mark.parametrize("parts", [["left"], ["base"], []])

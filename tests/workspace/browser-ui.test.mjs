@@ -108,11 +108,19 @@ await page.addInitScript(({ frame,profile }) => {
         throw Error('Release manual controls before installing a desktop update.');
       }
       if (command === 'workspace_camera_frame') {
+        const started=performance.now();
+        const native=state.eventPreview;
+        if (native) {
+          if (state.holdPreview) await new Promise(resolve=>{state.releasePreview=resolve;});
+          else await new Promise(resolve=>setTimeout(resolve,Math.max(25,args.minIntervalMs)));
+        }
         const frameId=(state.changing ? ++state.frameNumber : 0).toString(16).padStart(32,"0");
         const unchanged=args.ifFrameId===frameId;
         if (unchanged) state.reusedFrames=(state.reusedFrames||0)+1;
         const header=new TextEncoder().encode(JSON.stringify({
-          camera:args.camera,frameId,observedAt:Date.now()/1000-(state.expiredPreview?1:0),unchanged
+          camera:args.camera,frameId,observedAt:Date.now()/1000-(state.expiredPreview?1:.025),unchanged,
+          ...(native ? {eventDriven:true, sampleId:String(++state.sampleNumber),
+            waitMs:performance.now()-started, clockErrorMs:3} : {})
         })+"\n");
         const jpeg=unchanged ? new Uint8Array() : Uint8Array.from(atob(frame),c=>c.charCodeAt(0));
         const packet=new Uint8Array(header.length+jpeg.length);
@@ -996,9 +1004,25 @@ try {
   await perfPanel.click();
   const perfTable=robot.getByRole("table",{name:"Camera performance by feed"});
   await perfTable.waitFor();
+  await page.evaluate(()=>Object.assign(window.__workspaceTest,{eventPreview:true,changing:true,sampleNumber:0}));
+  await perfTable.getByText(/± 3 ms/).first().waitFor();
+  await page.evaluate(()=>{window.__workspaceTest.holdPreview=true;});
+  await page.waitForFunction(()=>!!window.__workspaceTest.releasePreview);
+  const waiting=await previews();
+  const pending=await page.evaluate(()=>window.__workspaceTest.calls.filter(c=>c.command==="workspace_camera_frame").at(-1).args);
+  assert.match(pending.afterSample,/^[0-9]+$/);
+  assert(pending.minIntervalMs>0 && pending.minIntervalMs<=500);
+  await page.waitForTimeout(300);
+  assert.equal(await previews(),waiting,"a pending event wait never queues another read");
   const goodImage=await camera.getAttribute("src");
-  await page.evaluate(()=>Object.assign(window.__workspaceTest,{expiredPreview:true,changing:true}));
-  await page.waitForFunction(()=>Number(document.querySelector('table[aria-label="Camera performance by feed"] tbody tr')?.children[6]?.textContent)>0);
+  await page.evaluate(()=>{
+    const state=window.__workspaceTest;
+    state.expiredPreview=true;
+    state.holdPreview=false;
+    state.releasePreview();
+  });
+  await page.waitForFunction(()=>Number(document.querySelector('table[aria-label="Camera performance by feed"] tbody tr')?.children[7]?.textContent)>0);
+  console.log("PASS native preview backpressure, sample cursor and estimated capture-to-display latency");
   assert.equal(await camera.getAttribute("src"),goodImage,"late previews never replace a good image");
   await perfPanel.click();
   await page.evaluate(()=>{Object.assign(window.__workspaceTest,{expiredPreview:false,gridTest:true});window.dispatchEvent(new Event("online"));});
@@ -1030,6 +1054,7 @@ try {
   await page.waitForFunction(n=>window.__workspaceTest.calls.filter(c=>c.command==="workspace_camera_frame").length>n,pausedFrames);
   await page.waitForFunction(n=>window.__workspaceTest.reusedFrames>n,reused);
   assert.equal(await camera.getAttribute("data-rewritten"),null,"unchanged JPEG keeps its decoded image");
+  await page.evaluate(()=>{window.__workspaceTest.eventPreview=false;});
   console.log("PASS hidden preview pauses, resumes and reuses identical JPEGs");
   await page.evaluate(()=>{window.__workspaceTest.commandsDown=true;});
   await page.waitForFunction(()=>document.querySelector('[aria-label="Move forward"]').disabled);

@@ -121,8 +121,13 @@ In **Controls**, use the pin on a camera tile to give that view more frames.
 Pin it again to share the budget equally. With five visible feeds the pinned
 camera targets 12 FPS and the other four target 3 FPS each. Actual rates
 depend on scene changes, the connection and how fast Studio decodes each frame.
-Sourccey Kiosk with the updated Universal Robot Connector can also reduce Wi-Fi traffic and lower preview
-resolution during congestion. Photos still require a fresh full-size image.
+Sourccey Kiosk with the updated Universal Robot Connector can also reduce
+Wi-Fi traffic and lower preview resolution during congestion. Photos still
+require a fresh full-size image.
+
+On supported Kiosks, Studio waits for a new camera sample and requests the
+next one after finishing the current image. Hidden tiles stop requesting
+frames. Older hosts and browser previews keep their existing timed updates.
 
 Open **Controls → Camera performance** while a live preview is visible.
 The panel samples once per second and keeps the last five intervals.
@@ -133,11 +138,17 @@ Opening it adds no camera requests. The counters stay local and hold no images.
 | --- | --- |
 | FPS | New images displayed per second. A stationary feed can show 0 FPS while continuing to report fresh observations. |
 | KiB/s | Preview image payload received by the UI, excluding metadata. This measures the local preview transfer. The robot may send more data over Wi-Fi. |
-| Load | Mean time to request and decode a displayed image. |
-| Age | Time since the latest accepted observation, including a repeat. It uses the bridge timestamp and cannot measure sensor exposure latency. |
+| P95 latency | Estimated time from Kiosk capture to the first paint opportunity after Studio decodes the image. 95% of sampled new frames were at or below this time. The ± value is the largest clock alignment uncertainty in the window. A dash means no timed images were available. |
+| Load | Mean transfer and decode time for displayed images. Native waits for the next frame are excluded. |
+| Age | Time since the latest accepted observation, including a repeat. Older transports use the desktop bridge timestamp. |
 | Repeats | Responses confirming the same image. |
 | Skips | Frames the preview deliberately skipped. The preview cannot count losses earlier in the network. |
 | Errors | Preview reads or decodes that failed. |
+
+The estimate starts at the camera driver's monotonic timestamp when one
+is available. Otherwise it starts when Kiosk dequeues the frame. It ends
+at the browser's first paint opportunity. It cannot measure how long the
+physical display takes to show the pixels.
 
 To compare configurations, keep the same cameras visible and use a scene with
 continuous movement. Wait five seconds before reading the table. The developer

@@ -96,26 +96,27 @@ arguments are `{"action":"camera","panel":"drive","camera":"front_left"}`.
 Use `"camera":"all"` to restore equal shares. Omitting `panel` opens the
 cameras-only view. Hidden tiles stop requesting previews.
 
-The bridge drains queued observations before answering live preview reads.
-Desktop previews screen out regressing timestamps and frames aged 500 ms
-or more before decode and again before display. The Camera performance panel
-reports local traffic and display timing. See [Studio guide](studio-guide.md#camera-performance).
+With a compatible Kiosk, the desktop receives JPEGs in Rust over TCP 5559.
+The existing observation channel still supplies identity, motor state and
+camera health. Each visible tile has one pending read. When its frame budget
+allows, that read returns the newest capture. A new sample with identical
+pixels can advance the clock without sending a second JPEG to the webview.
+After demand expires, the native connection stays open with JPEGs paused.
+A still request can wake the stream independently of the camera grid.
 
-On default LAN ports, Sourccey Kiosk advertises `capabilities.preview_v1` when
-its dedicated preview socket (TCP 5558) is available. The Universal Robot
-Connector binds rate requests to the verified device, boot and revision.
-The desktop sends at most one request per second. Hidden feeds fall back to
-the full-size baseline. Without renewal the host returns to normal after two
-seconds. Preview requests never use the action socket. Older hosts and custom
-ports retain local pacing only. This is a single-viewer mode for a trusted
-LAN. Do not attach a separate legacy recorder to that observation socket.
+The Camera performance panel reports local traffic, decode timing and
+estimated capture-to-display latency. See the [Studio guide](studio-guide.md#camera-performance).
+The desktop rejects expired frames and checks freshness again after decode.
+The full-size image has its own 500 ms lifetime. Only full-size frames can
+satisfy photos, tool reads and approved snapshots. The cloud relay is unchanged.
 
-The host staggers originals at a target of 5 FPS per camera. Under bandwidth
-pressure that target becomes 4 FPS, with extra previews at 75% size per axis
-and JPEG quality up to 32, or 50% and quality up to 24. Only these extra LAN
-images may be resized. The bridge retains the latest full image with its own
-500 ms expiry for photos and tool reads. Reads needing originals suspend rate
-renewals. The relay and sensor capture settings are unchanged.
+The [Universal Robot Connector](universal-connector.md#native-camera-stream)
+negotiates the native path on default LAN ports. Older hosts and custom ports
+retain protocol 3 observations and the existing timed preview requests.
+Kiosks advertising only `preview_v1` can still accept rate hints on TCP 5558.
+If neither option is available, Studio adjusts local pacing only.
+Use one viewer on a trusted LAN. Do not attach an independent legacy recorder
+to the same observation socket.
 
 The simulator must be open for virtual actions. If using `studio_open_simulator`,
 disconnect physical robots first and check `studio_get_status` after navigation.

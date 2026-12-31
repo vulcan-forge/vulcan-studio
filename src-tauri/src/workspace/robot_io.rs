@@ -1,4 +1,5 @@
 //! A lightweight transport worker, independent of the optional LeRobot package.
+use super::native_camera::Hub;
 use crate::services::setup::local_setup_service::LocalSetupService;
 use serde_json::{json, Value};
 use std::{
@@ -14,16 +15,22 @@ use tokio::{
     sync::{oneshot, Mutex},
 };
 
-enum Payload {
+pub(super) enum Payload {
     Json(Value),
     Preview(Vec<u8>),
 }
 type Reply = oneshot::Sender<Result<Payload, String>>;
 struct Worker {
+    cameras: Arc<Hub>,
     child: Child,
     reader: tauri::async_runtime::JoinHandle<()>,
     input: Arc<Mutex<ChildStdin>>,
     pending: Arc<Mutex<HashMap<String, Reply>>>,
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.cameras.clear();
+    }
 }
 static WORKER: OnceLock<Mutex<Option<Worker>>> = OnceLock::new();
 fn worker() -> &'static Mutex<Option<Worker>> {
@@ -162,18 +169,28 @@ async fn spawn(app: &AppHandle) -> Result<Worker, String> {
         .ok_or("Robot transport output is unavailable")?;
     let pending: Arc<Mutex<HashMap<String, Reply>>> = Arc::new(Mutex::new(HashMap::new()));
     let replies = pending.clone();
+    let cameras = Arc::new(Hub::default());
+    let links = cameras.clone();
     let reader = tauri::async_runtime::spawn(async move {
         let mut reader = BufReader::with_capacity(64 * 1024, output);
         while let Some((id, result)) = read_reply(&mut reader).await {
+            if id == "@camera" {
+                if let Ok(Payload::Json(report)) = result {
+                    links.report(report);
+                }
+                continue;
+            }
             if let Some(reply) = replies.lock().await.remove(&id) {
                 let _ = reply.send(result);
             }
         }
+        links.clear();
         for (_, reply) in replies.lock().await.drain() {
             let _ = reply.send(Err("Robot transport stopped. Reconnect the robot.".into()));
         }
     });
     Ok(Worker {
+        cameras,
         child,
         reader,
         input,
@@ -209,9 +226,9 @@ pub(super) async fn preview(app: &AppHandle, mut args: Value) -> Result<Vec<u8>,
     }
 }
 
-async fn exchange(app: &AppHandle, op: &str, args: Value) -> Result<Payload, String> {
+async fn exchange(app: &AppHandle, op: &str, mut args: Value) -> Result<Payload, String> {
     let binary = op == "camera" && args["binary"] == true;
-    let (input, pending) = {
+    let (input, pending, cameras) = {
         let mut guard = worker().lock().await;
         if let Some(current) = guard.as_mut() {
             if current.reader.inner().is_finished()
@@ -234,8 +251,17 @@ async fn exchange(app: &AppHandle, op: &str, args: Value) -> Result<Payload, Str
             *guard = Some(spawn(app).await?);
         }
         let current = guard.as_ref().ok_or("Robot transport is unavailable")?;
-        (current.input.clone(), current.pending.clone())
+        (current.input.clone(), current.pending.clone(), current.cameras.clone())
     };
+    if matches!(op, "connect" | "restore") {
+        args["nativeCamera"] = json!(true);
+    } else if op == "camera" {
+        // A native wait holds neither the worker lock nor a request slot on
+        // the control pipe. Older hosts still use the protocol-3 fallback.
+        if let Some(reply) = cameras.read(&mut args).await? {
+            return Ok(reply);
+        }
+    }
     let id = uuid::Uuid::new_v4().to_string();
     let Value::Object(mut body) = args else {
         return Err("Invalid robot request".into());

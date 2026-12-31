@@ -13,13 +13,13 @@ test("rates use measured time, while repeats refresh age without inflating displ
     feed.record("error", 400);
     expect(panel.sample(2100, 102200)).toEqual([{
       name: "front", fps: 1, kibPerSecond: 2, meanMs: 20,
-      ageMs: 200, repeats: 1, skipped: 1, errors: 1,
+      p95Ms: null, clockErrorMs: null, ageMs: 200, repeats: 1, skipped: 1, errors: 1,
     }]);
     expect(panel.sample(2600, 102700)[0]?.fps).toBeCloseTo(0.8);
     for (let i = 1; i < 5; i++) panel.sample(2600 + i * 1000, 102700 + i * 1000);
     expect(panel.sample(7600, 107700)[0]).toEqual({
       name: "front", fps: 0, kibPerSecond: 0, meanMs: null,
-      ageMs: 5700, repeats: 0, skipped: 0, errors: 0,
+      p95Ms: null, clockErrorMs: null, ageMs: 5700, repeats: 0, skipped: 0, errors: 0,
     });
   } finally {
     feed.close();
@@ -41,7 +41,7 @@ test("same-name feeds stay isolated across robots, replacements and panel lifeti
     next.record("error", 0);
     expect(panel.sample(2000, 101000)).toEqual([{
       name: "wrist", fps: 0, kibPerSecond: 0, meanMs: null,
-      ageMs: null, repeats: 0, skipped: 0, errors: 1,
+      p95Ms: null, clockErrorMs: null, ageMs: null, repeats: 0, skipped: 0, errors: 1,
     }]);
     panel.close();
     next.record("shown", 1, 512, 103);
@@ -60,6 +60,30 @@ test("same-name feeds stay isolated across robots, replacements and panel lifeti
   }
 });
 
+test("P95 uses timed presentations only and expires together with clock uncertainty", () => {
+  const panel = observePreviews("A", 0);
+  const feed = monitorPreview("A", "left");
+  try {
+    for (let i = 20; i > 0; i--) {
+      feed.record("shown", 5, 1000, 90);
+      feed.presented(90, i / 10, 90000 + i);
+    }
+    feed.record("unchanged", 1, 0, 91);
+    feed.presented(100, 11, 90000); // future timestamp
+    feed.presented(90, NaN, 90000);
+    feed.presented(90, -1, 90000);
+    expect(panel.sample(1000, 91000)[0]).toMatchObject({p95Ms:19, clockErrorMs:2, fps:20, repeats:1});
+    for (let i = 2; i <= 5; i++) panel.sample(i * 1000);
+    expect(panel.sample(6000)[0]).toMatchObject({p95Ms:null, clockErrorMs:null});
+    feed.close();
+    feed.presented(90, 1, 90010);
+    expect(panel.sample(7000)).toEqual([]);
+  } finally {
+    feed.close();
+    panel.close();
+  }
+});
+
 // Optional repeatable CPU benchmark, with one snapshot per simulated second.
 if (process.env.VULCAN_BENCH_PREVIEW === "1") {
   test("measure five preview feeds with the panel closed and open", () => {
@@ -73,7 +97,10 @@ if (process.env.VULCAN_BENCH_PREVIEW === "1") {
           let count = 0;
           for (let second = 1; second <= 1000; second++) {
             for (const feed of feeds) {
-              for (let n = 0; n < 5; n++) feed.record("shown", 12, 256 * 1024, second);
+              for (let n = 0; n < 5; n++) {
+                feed.record("shown", 12, 256 * 1024, second);
+                if (feed.measuring()) feed.presented(second, 3, second * 1000 + 25 + n);
+              }
             }
             count += panel?.sample(second * 1000, second * 1000).length ?? 0;
           }

@@ -2,7 +2,7 @@
 import { Pin } from "lucide-react";
 import { CameraDiagnostics, monitorPreview } from "./camera-diagnostics";
 import styles from "./camera-priority.module.css";
-import { currentPreview, previewPacer, readPreview } from "../lib/camera-preview";
+import { currentPreview, previewLoadMs, previewPacer, readPreview, type PreviewCursor } from "../lib/camera-preview";
 import {robotAccess} from "../../../packages/sdk/connector";
 import {FollowButton,FollowPanel} from "./follow-panel";
 import { RobotAudio } from "./robot-audio";
@@ -59,7 +59,23 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
     let lastShown = -Infinity;
     let generation = 0;
     let frameId: string | undefined;
+    let cursor: PreviewCursor | undefined;
+    let paint: number | undefined;
     const ready = () => !controller.signal.aborted && !document.hidden && visible && !finished;
+    const cancelPaint = () => {
+      if (paint !== undefined) cancelAnimationFrame(paint);
+      paint = undefined;
+    };
+    const markPaint = (capturedAt: number, clockErrorMs?: number) => {
+      // Store only scalar timestamps. A second swap before paint supersedes
+      // the previous image. No callback runs while diagnostics are closed.
+      cancelPaint();
+      if (clockErrorMs === undefined || !stats?.measuring()) return;
+      paint = requestAnimationFrame(() => {
+        paint = undefined;
+        if (ready() && image.current && !image.current.hidden) stats.presented(capturedAt, clockErrorMs);
+      });
+    };
     const next = async () => {
       if (!ready() || inFlight) return;
       inFlight = true;
@@ -71,18 +87,27 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(1800)]);
         const displayed = !!image.current?.complete && image.current.naturalWidth > 0;
         const known = displayed ? frameId : undefined;
-        const data = await readPreview(id, name, known, still, signal, pace.targetFps());
+        const data = await readPreview(id, name, known, still, signal, pace.targetFps(), cursor);
+        cursor = undefined;
         bytes = data.jpeg?.size ?? data.jpegBase64?.length ?? 0;
+        const advance = (loadMs: number, unchanged: boolean) => {
+          delay = pace.delay(loadMs, bytes, unchanged);
+          if (data.event) {
+            cursor = {afterSample: data.event.sampleId, minIntervalMs: Math.min(delay, 500)};
+          }
+        };
         const obsolete = () => {
           signal.throwIfAborted();
           const hidden = issued !== generation || !ready();
           // Browser fallback timestamps can be on a different machine.
           if (!hidden && (still || (!data.frameId && performance.now()-start < 500) ||
               (data.frameId && currentPreview(data.observedAt, lastShown, Date.now())))) return false;
-          const elapsed = performance.now()-start;
+          const elapsed = previewLoadMs(performance.now()-start, data.event?.waitMs);
           stats?.record("skipped", elapsed, bytes);
-          if (!hidden) setFailed(true);
-          delay = hidden ? 1 : pace.delay(elapsed, bytes, false);
+          if (!hidden) {
+            setFailed(true);
+            advance(elapsed, false);
+          }
           return true;
         };
         if (obsolete() || !image.current) return;
@@ -111,10 +136,11 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
           frameId = data.frameId;
           previous.current = data.frameId ? undefined : data.jpegBase64;
         }
-        const elapsed = performance.now() - start;
+        const elapsed = previewLoadMs(performance.now() - start, data.event?.waitMs);
         stats?.record(unchanged ? "unchanged" : "shown", elapsed, bytes, data.observedAt);
+        if (!unchanged) markPaint(data.observedAt, data.event?.clockErrorMs);
         lastShown = data.observedAt;
-        delay = pace.delay(elapsed, bytes, unchanged);
+        advance(elapsed, unchanged);
         const second = Math.floor(data.observedAt);
         if (clock.current && second !== lastSecond) {
           clock.current.textContent = new Date(second * 1000).toLocaleTimeString();
@@ -125,6 +151,7 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
         retry = 500;
         finished = still;
       } catch {
+        cursor = undefined;
         frameId = undefined;
         if (ready() && issued === generation) {
           stats?.record("error", performance.now()-start, bytes);
@@ -135,11 +162,18 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
         }
       } finally {
         inFlight = false;
-        if (ready()) timer = setTimeout(next, delay);
+        // A native read waits for a new sample and the remaining frame
+        // budget. Rearm once after decode. Timers are for fallback or errors.
+        if (ready()) {
+          if (cursor || issued !== generation) void next();
+          else timer = setTimeout(next, delay);
+        }
       }
     };
     const resume = () => {
       clearTimeout(timer);
+      cancelPaint();
+      cursor = undefined;
       if (finished || controller.signal.aborted) return;
       generation++;
       pace.visible(!still && ready());
@@ -158,6 +192,7 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
     return () => {
       controller.abort();
       clearTimeout(timer);
+      cancelPaint();
       stats?.close();
       pace.visible(false);
       observer?.disconnect();

@@ -1,11 +1,11 @@
 import {expect, test} from "bun:test";
-import {currentPreview, parsePreview, previewPacer, readPreview} from "../../src/workspace/lib/camera-preview";
+import {currentPreview, parsePreview, previewLoadMs, previewPacer, readPreview} from "../../src/workspace/lib/camera-preview";
 
 const frameId = "b".repeat(32);
 const jpeg = [255,216,0,10,13,255,217];
-function packet(bytes: number[], unchanged=false) {
+function packet(bytes: number[], unchanged=false, extra={}) {
   const header = new TextEncoder().encode(JSON.stringify({
-    observedAt: 123, camera: "front", frameId, unchanged,
+    observedAt: 123, camera: "front", frameId, unchanged, ...extra,
   }) + "\n");
   return new Uint8Array([...header, ...bytes]).buffer;
 }
@@ -21,6 +21,33 @@ test("binary frames preserve all bytes and conditional replies require the displ
   expect(()=>parsePreview(packet(jpeg),"wrist")).toThrow();
   expect(()=>parsePreview(packet(jpeg.slice(0,-1)),"front")).toThrow();
   expect(()=>parsePreview(new ArrayBuffer(3000),"front")).toThrow();
+});
+
+test("native capture sequences advance even for repeated JPEG bytes", () => {
+  const event={eventDriven:true, sampleId:"18446744073709551615", waitMs:401, clockErrorMs:4};
+  const same=packet([],true,event);
+  expect(parsePreview(same,"front",frameId,"42").event).toEqual({
+    sampleId:event.sampleId, waitMs:event.waitMs, clockErrorMs:event.clockErrorMs,
+  });
+  expect(()=>parsePreview(same,"front",frameId,event.sampleId)).toThrow();
+  for (const override of [{sampleId:42}, {sampleId:""}, {sampleId:"../bad"}, {waitMs:-1}, {waitMs:null}]) {
+    expect(()=>parsePreview(packet(jpeg,false,{...event,...override}),"front")).toThrow();
+  }
+  expect(parsePreview(packet(jpeg,false,{...event,clockErrorMs:-1}),"front").event?.clockErrorMs).toBeUndefined();
+  expect(parsePreview(packet(jpeg),"front").event).toBeUndefined();
+});
+
+test("the pacer accounts for transfer and decode without charging idle native waits", () => {
+  const feed=previewPacer();
+  feed.visible(true);
+  try {
+    expect(previewLoadMs(412,400)).toBe(12);
+    expect(previewLoadMs(10,11)).toBe(0);
+    for (let i=0; i<20; i++) feed.delay(previewLoadMs(412,400),64000,false);
+    expect(feed.targetFps()).toBe(15);
+    feed.delay(previewLoadMs(412),64000,false);
+    expect(feed.targetFps()).toBe(1);
+  } finally { feed.visible(false); }
 });
 
 test("preview rate ramps up, reduces repeat traffic and recovers after slow reads", () => {
@@ -57,13 +84,19 @@ test("desktop preview never retries a denied frame and snapshots stay on the too
   let failure="";
   const signal=new AbortController().signal;
   const previous=Object.getOwnPropertyDescriptors(globalThis);
-  const invoke=async (command:string,args?:{robotId?:string;camera?:string})=>{
+  const invoke=async (command:string,args?:{robotId?:string;camera?:string;afterSample?:string;minIntervalMs?:number})=>{
     calls.push(command);
     if(command==="workspace_info")return {binaryPreview:true};
     if(command==="workspace_camera_frame"){
       expect(args?.robotId).toBe("selected");
       expect(args?.camera).toBe("front");
       if(failure)throw failure;
+      if (args?.afterSample) {
+        expect(args.afterSample).toBe("15");
+        expect(args.minIntervalMs).toBe(175);
+        return packet([],true,{eventDriven:true,sampleId:"16",waitMs:175});
+      }
+      expect(args?.minIntervalMs).toBe(0);
       return packet(jpeg);
     }
     if(command==="workspace_request")return {ok:true,data:{jpegBase64:"full",observedAt:10}};
@@ -74,9 +107,11 @@ test("desktop preview never retries a denied frame and snapshots stay on the too
     Object.defineProperty(globalThis,"window",{value:{__TAURI_INTERNALS__:{invoke}},configurable:true});
     const read=(still=false)=>readPreview("selected","front",undefined,still,signal);
     expect((await read()).jpeg?.size).toBe(jpeg.length);
+    const waited=await readPreview("selected","front",frameId,false,signal,5,{afterSample:"15",minIntervalMs:175});
+    expect(waited.event?.sampleId).toBe("16");
     failure="Permission denied";
     expect(await read().catch(String)).toBe(failure);
-    expect(calls).toEqual(["workspace_info","workspace_camera_frame","workspace_camera_frame"]);
+    expect(calls).toEqual(["workspace_info","workspace_camera_frame","workspace_camera_frame","workspace_camera_frame"]);
     expect((await read(true)).jpegBase64).toBe("full");
     failure="Binary preview unavailable";
     expect((await read()).jpegBase64).toBe("full");

@@ -21,7 +21,7 @@ from zmq.utils.monitor import parse_monitor_message
 sys.path.insert(0, str(Path(__file__).parent / "robot-protocol"))
 import sourccey_pb2
 from connector import negotiate
-from preview_demand import PreviewDemand
+from preview_demand import PreviewDemand, CAMERAS
 from robot_control import MotionControls, PROTOCOL_VERSION
 
 CONNECT_TIMEOUT_SECONDS = 10
@@ -126,9 +126,40 @@ def event(session, channel, reason):
         session["last_interruption"] = session["last_link_event"]
 
 
+def retire_camera_link(session):
+    if session.pop("native_report", None) is not None:
+        emit("@camera", {"ip": session["ip"], "closed": True})
+
+
+def report_camera_link(session):
+    # Only the embedded desktop worker opts in to these compact lifecycle
+    # notifications. No image payload crosses this pipe on a native session.
+    if not session.get("native_client") or "binding" not in session:
+        return
+    now = time.monotonic()
+    obs = session.get("observation", {})
+    telemetry = obs.get("telemetry", {})
+    if (session["needs_sample"] or not session["observation_ready"]
+            or not session["last_packet"] or now - session["last_packet"] >= .45
+            or telemetry.get("capabilities", {}).get("native_camera_v1") is not True):
+        retire_camera_link(session)
+        return
+    cameras = telemetry.get("cameras", {})
+    healthy = [name for name in CAMERAS if cameras.get(name, {}).get("healthy") is True]
+    active = telemetry.get("native_camera_active") is True
+    info = (session["epoch"], active, healthy)
+    if info == session.get("native_report") and now < session["next_report"]:
+        return
+    session["native_report"] = info
+    session["next_report"] = now + .15
+    emit("@camera", {"ip": session["ip"], "binding": session["binding"], "epoch": session["epoch"],
+                     "active": active, "healthy": healthy, "observed": session["last_at"]})
+
+
 def interrupt(session, *, sample_gap=False):
     # Fence even a brief outage that begins and ends between two UI polls.
     motion.stop(session)
+    retire_camera_link(session)
     session["epoch"] = uuid.uuid4().hex
     # Audio runs on a separate SSH channel. Only an actual socket change
     # or detach retires its session, while stale samples always stop motion.
@@ -208,6 +239,7 @@ def close_session(ip):
     session = sessions.pop(ip, None)
     if session:
         motion.stop(session)
+        retire_camera_link(session)
         session["preview_demand"].close()
         for channel in CHANNELS:
             close_channel(session, channel)
@@ -306,6 +338,23 @@ def merge_video(session, observation, frames, now):
     telemetry = observation["telemetry"]
     video = telemetry.get("video", {})
     health = telemetry.get("cameras", {})
+    if (session.get("native_client") and "binding" in session
+            and telemetry.get("capabilities", {}).get("native_camera_v1") is True
+            and telemetry.get("native_camera_active") is True):
+        # Keep camera discovery alive while Rust owns JPEG delivery. Never
+        # let cached pre-handoff images satisfy a later snapshot request.
+        frames.clear()
+        session["originals"] = {}
+        session["frame_times"] = {}
+        session.pop("preview_ids", None)
+        # Release any legacy hint socket left over from an earlier fallback.
+        if session["preview_demand"].demand:
+            session["preview_demand"].close()
+        observation["cameras"] = [
+            {"name": name, "imageAvailable": True, "jpegBytes": 0}
+            for name in CAMERAS if health.get(name, {}).get("healthy") is True
+        ]
+        return
     partial = observation["interleavedVideo"]
     times = {}
     # Reuse immutable full JPEGs. Only a reduced preview needs a separate
@@ -449,6 +498,9 @@ try:
                     session = sessions.get(ip)
                     if not session:
                         raise ValueError("No active robot observation link.")
+                    if (request.get("requiredEpoch", session["epoch"]) != session["epoch"]
+                            or request.get("deviceId", session.get("device_id")) != session.get("device_id")):
+                        raise ValueError("Camera link changed. Request a new frame.")
                     if request.get("binary") is True:
                         # Defer until after the bounded observation drain. Keep
                         # no frame queue, only requests fenced to this link.
@@ -484,6 +536,8 @@ try:
                 if len(sessions) >= 4:
                     raise ValueError("Disconnect a robot before opening another connection (maximum four).")
                 session = sessions[ip] = {
+                    "native_client": request.get("nativeCamera") is True and
+                                     (request["commandPort"], request["observationPort"]) == (5555, 5556),
                     "preview_demand": PreviewDemand(context),
                     "expected_profile": request.get("expectedProfile"),
                     "ip": ip, "device_id": request.get("deviceId"), "command_port": request["commandPort"], "observation_port": request["observationPort"],
@@ -556,6 +610,7 @@ try:
                     session.update(protocol_version=version, observation=observation, frames=frames, last_packet=now,
                                    last_at=time.time(), received=session["received"] + 1, last_error=None)
                 motion.tick(session)
+                report_camera_link(session)
                 session["preview_demand"].service(session, time.monotonic())
                 if session["pending"]:
                     if not session["needs_sample"] and session["command_ready"] and session["last_packet"]:
