@@ -170,6 +170,9 @@ struct Feed {
     demand: Option<(u8, Instant)>,
     h264: bool,
     network_fps: Option<u8>,
+    // Retain ordering and health after transferring an exclusive video
+    // payload to IPC. The independent original remains snapshot-capable.
+    published: Option<(u64, Instant)>,
     latest: Option<Frame>,
     original: Option<Frame>,
     spare: Option<Arc<Vec<u8>>>,
@@ -193,6 +196,7 @@ struct Frame {
 const MAX_SPARE: usize = 256 * 1024;
 impl Feed {
     fn clear_images(&mut self) {
+        self.published = None;
         self.latest = None;
         self.original = None;
         self.spare = None;
@@ -224,8 +228,8 @@ impl State {
         for f in &self.feeds {
             if f.healthy && f.demand.is_some_and(|(_, until)| until > now) {
                 requested = true;
-                if f.latest.as_ref().is_some_and(|frame| {
-                    now.saturating_duration_since(frame.captured) < Duration::from_millis(500)
+                if f.published.is_some_and(|(_, at)| {
+                    now.saturating_duration_since(at) < Duration::from_millis(500)
                 }) {
                     return false;
                 }
@@ -270,6 +274,7 @@ impl Link {
                     demand: None,
                     h264: false,
                     network_fps: None,
+                    published: None,
                     latest: None,
                     original: None,
                     spare: None,
@@ -415,7 +420,9 @@ impl Link {
             return;
         }
         let previous = if preview { &f.latest } else { &f.original };
-        if previous.as_ref().is_some_and(|v| v.sample >= sample) {
+        if (preview && f.published.is_some_and(|(last, _)| last >= sample))
+            || previous.as_ref().is_some_and(|v| v.sample >= sample)
+        {
             f.recycle(jpeg);
             return;
         }
@@ -442,7 +449,8 @@ impl Link {
         } else {
             None
         };
-        if f.latest.as_ref().is_none_or(|v| v.sample < sample) {
+        if f.published.is_none_or(|(last, _)| last < sample) {
+            f.published = Some((sample, captured));
             if let Some(old) = f.latest.replace(frame) {
                 f.recycle(old.jpeg);
             }
@@ -490,15 +498,17 @@ impl Link {
                 feed.h264 = video;
             }
             let demand = &mut feed.demand;
+            let mut priority_changed = false;
             let waking = demand.is_none_or(|(_, until)| until <= begin);
             // A still or approved snapshot also needs an original on wake.
             if binary || waking {
                 let rate = args["targetFps"].as_u64().unwrap_or(5).clamp(1, 15) as u8;
+                priority_changed = demand.is_some_and(|(old, _)| (old >= 8) != (rate >= 8));
                 *demand = Some((rate, begin + Duration::from_millis(1500)));
             }
             if state.task.is_none() {
                 self.start(&mut state);
-            } else if waking || changed_codec {
+            } else if waking || changed_codec || priority_changed {
                 self.wake.notify_one();
             }
             state.feeds[index].signal.subscribe()
@@ -512,7 +522,7 @@ impl Link {
         loop {
             changed.borrow_and_update();
             let (frame, network_fps) = {
-                let state = self.state.lock().unwrap();
+                let mut state = self.state.lock().unwrap();
                 if !state.live() {
                     return Err(CHANGED.into());
                 }
@@ -523,26 +533,36 @@ impl Link {
                         Ok(None)
                     };
                 }
-                let f = &state.feeds[index];
+                let active = state.active;
+                let f = &mut state.feeds[index];
                 if !f.healthy {
                     return Err(STALE.into());
                 }
                 let use_latest = binary
                     && (args["h264"] == true
-                        || f.latest.as_ref().is_none_or(|v| v.previous_ms.is_none()));
+                        || f.latest.as_ref().is_some_and(|v| v.previous_ms.is_none()));
                 let current = if use_latest { &f.latest } else { &f.original };
-                let frame = current
-                    .as_ref()
-                    .filter(|frame| {
-                        state.active
-                            && after.is_none_or(|last| frame.sample > last)
-                            && frame.captured.elapsed().as_secs_f64() * 1000. + frame.error_ms
-                                < 500.
-                    })
-                    .cloned();
+                let frame = current.as_ref().filter(|frame| {
+                    active
+                        && after.is_none_or(|last| frame.sample > last)
+                        && frame.captured.elapsed().as_secs_f64() * 1000. + frame.error_ms < 500.
+                });
+                // Only a single advancing video reader can consume a packet.
+                // JPEGs stay shared for conditional reads, photos and tools.
+                let frame = if after.is_some()
+                    && use_latest
+                    && f.signal.receiver_count() == 1
+                    && frame
+                        .is_some_and(|v| v.previous_ms.is_some() && Arc::strong_count(&v.jpeg) == 1)
+                {
+                    f.latest.take()
+                } else {
+                    frame.cloned()
+                };
                 (frame, f.network_fps)
             };
             if let Some(frame) = frame {
+                let (captured, error_ms) = (frame.captured, frame.error_ms);
                 let reply = frame.reply(index, args, begin.elapsed(), network_fps);
                 let state = self.state.lock().unwrap();
                 if !state.live()
@@ -552,7 +572,7 @@ impl Link {
                 {
                     return Err(CHANGED.into());
                 }
-                if frame.captured.elapsed().as_secs_f64() * 1000. + frame.error_ms >= 500. {
+                if captured.elapsed().as_secs_f64() * 1000. + error_ms >= 500. {
                     return Err(STALE.into());
                 }
                 return Ok(Some(reply));
@@ -601,13 +621,7 @@ fn sample_text<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Er
 }
 
 impl Frame {
-    fn reply(
-        &self,
-        index: usize,
-        args: &Value,
-        wait: Duration,
-        network_fps: Option<u8>,
-    ) -> Payload {
+    fn reply(self, index: usize, args: &Value, wait: Duration, network_fps: Option<u8>) -> Payload {
         let observed_at = wall() - self.captured.elapsed().as_secs_f64();
         let mut text = [0; 32];
         let id: &str = self.id.simple().encode_lower(&mut text);
@@ -626,11 +640,22 @@ impl Frame {
                 wait_ms: wait.as_secs_f64() * 1000.,
                 network_fps,
             };
-            let mut body = Vec::with_capacity(384 + if unchanged { 0 } else { self.jpeg.len() });
-            if !unchanged {
-                body.extend_from_slice(&self.jpeg);
-                body.push(b'\n');
-            }
+            let mut body = if unchanged {
+                Vec::with_capacity(384)
+            } else {
+                // A uniquely held receive buffer already has trailer space.
+                // Shared originals must remain immutable until readers finish.
+                let mut bytes = match Arc::try_unwrap(self.jpeg) {
+                    Ok(owned) => owned,
+                    Err(shared) => {
+                        let mut copy = Vec::with_capacity(shared.len() + 384);
+                        copy.extend_from_slice(&shared);
+                        copy
+                    }
+                };
+                bytes.push(b'\n');
+                bytes
+            };
             serde_json::to_writer(&mut body, &data).expect("camera metadata");
             if unchanged {
                 body.push(b'\n');

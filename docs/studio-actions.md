@@ -85,7 +85,10 @@ optimization does not apply to image-only grants or saved snapshots.
 The desktop owner’s live preview carries JPEG or H.264 as binary data. The
 registry still returns base64 for tool calls, still photos and approved
 snapshots. The binary channel is unavailable to agents and uses the same
-camera schema, connected robot and freshness checks.
+camera schema, connected robot and freshness checks. A single live
+viewer advancing through H.264 samples can take ownership of the receive
+buffer for its binary reply. Shared frames stay immutable. Full-size
+JPEGs remain available for still photos and approved snapshots.
 
 Desktop drive, release, stop and joint operations use the authenticated
 registry directly from native IPC. The same schemas, target checks and

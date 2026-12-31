@@ -35,32 +35,21 @@ struct Meta<'a> {
     preview: bool,
 }
 
-struct Image {
-    previous_ms: Option<u64>,
-    jpeg: Arc<Vec<u8>>,
-    captured_ms: u64,
-    preview: bool,
-}
-
-struct Batch {
-    h264: bool,
-    nonce: u64,
-    received_ms: u64,
-    sent_ms: u64,
-    received: Instant,
-    images: [Option<Image>; NAMES.len()],
-}
-
 fn invalid() -> io::Error {
     io::Error::new(ErrorKind::InvalidData, "Invalid native camera packet")
 }
 
-async fn batch(input: &mut (impl AsyncRead + Unpin), link: &Link) -> io::Result<Batch> {
+// Check the entire directory before returning any part of a batch. The
+// payloads are independent and can be published as soon as each is valid.
+async fn directory<'a>(
+    input: &mut (impl AsyncRead + Unpin),
+    link: &Link,
+    bytes: &'a mut [u8; 4096],
+) -> io::Result<(Header<'a>, Instant)> {
     let length = input.read_u32().await? as usize;
-    if !(1..=4096).contains(&length) {
+    if !(1..=bytes.len()).contains(&length) {
         return Err(invalid());
     }
-    let mut bytes = [0; 4096];
     input.read_exact(&mut bytes[..length]).await?;
     let received = Instant::now();
     let header: Header<'_> = serde_json::from_slice(&bytes[..length]).map_err(|_| invalid())?;
@@ -71,56 +60,56 @@ async fn batch(input: &mut (impl AsyncRead + Unpin), link: &Link) -> io::Result<
     {
         return Err(invalid());
     }
-    let mut images = [const { None }; NAMES.len()];
+    let mut seen = [false; NAMES.len()];
     for meta in &header.frames {
-        let index = NAMES
-            .iter()
-            .position(|&name| meta.name == name)
-            .ok_or_else(invalid)?;
-        if images[index].is_some()
+        let i = meta.index()?;
+        if seen[i]
             || !(4..=1_048_576).contains(&meta.bytes)
             || meta.captured_ms > header.sent_ms
+            || meta.previous_ms.is_some_and(|prev| {
+                !header.h264 || !meta.preview || prev >= meta.captured_ms || meta.bytes > 262144
+            })
         {
             return Err(invalid());
         }
-        let mut jpeg = link.receive_buffer(index, meta.bytes);
-        // Only a retired, exclusively owned allocation is eligible. Limit
-        // read_buf to this JPEG even if a larger buffer was recycled.
-        let bytes = Arc::get_mut(&mut jpeg).expect("exclusive receive buffer");
-        bytes.clear();
-        let mut body = (&mut *input).take(meta.bytes as u64);
-        while bytes.len() < meta.bytes {
-            if body.read_buf(bytes).await? == 0 {
-                return Err(ErrorKind::UnexpectedEof.into());
-            }
+        seen[i] = true;
+    }
+    Ok((header, received))
+}
+
+impl Meta<'_> {
+    fn index(&self) -> io::Result<usize> {
+        NAMES
+            .iter()
+            .position(|&name| self.name == name)
+            .ok_or_else(invalid)
+    }
+}
+
+async fn read_image(
+    input: &mut (impl AsyncRead + Unpin),
+    link: &Link,
+    index: usize,
+    meta: &Meta<'_>,
+) -> io::Result<Arc<Vec<u8>>> {
+    let trailer = if meta.previous_ms.is_some() { 384 } else { 0 };
+    let mut jpeg = link.receive_buffer(index, meta.bytes + trailer);
+    let bytes = Arc::get_mut(&mut jpeg).expect("exclusive receive buffer");
+    bytes.clear();
+    let mut body = (&mut *input).take(meta.bytes as u64);
+    while bytes.len() < meta.bytes {
+        if body.read_buf(bytes).await? == 0 {
+            return Err(ErrorKind::UnexpectedEof.into());
         }
-        if let Some(reference) = meta.previous_ms {
-            if !header.h264
-                || !meta.preview
-                || reference >= meta.captured_ms
-                || meta.bytes > 262144
-                || !valid_avc(&jpeg, reference == 0)
-            {
-                return Err(invalid());
-            }
-        } else if !jpeg.starts_with(&[255, 216]) || !jpeg.ends_with(&[255, 217]) {
+    }
+    if let Some(reference) = meta.previous_ms {
+        if !valid_avc(&jpeg, reference == 0) {
             return Err(invalid());
         }
-        images[index] = Some(Image {
-            previous_ms: meta.previous_ms,
-            jpeg,
-            captured_ms: meta.captured_ms,
-            preview: meta.preview,
-        });
+    } else if !jpeg.starts_with(&[255, 216]) || !jpeg.ends_with(&[255, 217]) {
+        return Err(invalid());
     }
-    Ok(Batch {
-        h264: header.h264,
-        nonce: header.nonce,
-        received_ms: header.received_ms,
-        sent_ms: header.sent_ms,
-        images,
-        received,
-    })
+    Ok(jpeg)
 }
 
 // Each Annex B IDR must carry its own parameter sets. A delta must
@@ -182,6 +171,47 @@ impl Anchor {
     }
 }
 
+// Renewals must not cancel a partially consumed header or body. They
+// continue during a slow sibling even after the first image is visible.
+struct Subscription<'a> {
+    link: &'a Link,
+    write: tokio::net::tcp::OwnedWriteHalf,
+    renew: tokio::time::Interval,
+    nonce: u64,
+    last_ack: u64,
+    supports_video: bool,
+    requested_video: Option<usize>,
+    sent: Instant,
+}
+
+impl Subscription<'_> {
+    async fn reading<T>(
+        &mut self,
+        read: impl std::future::Future<Output = io::Result<T>>,
+    ) -> io::Result<T> {
+        tokio::pin!(read);
+        loop {
+            tokio::select! {
+                biased;
+                _ = self.link.wake.notified(), if self.nonce == self.last_ack && self.nonce > 0 => {
+                    self.renew.reset_immediately();
+                },
+                _ = self.renew.tick() => {
+                    if self.nonce != self.last_ack {return Err(io::ErrorKind::TimedOut.into());}
+                    self.nonce += 1;
+                    let (rates, slot) = self.link.subscription(self.supports_video).ok_or_else(invalid)?;
+                    self.requested_video = slot;
+                    let suffix = slot.map(|n| format!(" avc={n}")).unwrap_or_default();
+                    let line = format!("{} preview {rates}{suffix} {}\n", self.link.binding,self.nonce);
+                    self.sent = Instant::now();
+                    timeout(Duration::from_millis(150), self.write.write_all(line.as_bytes())).await??;
+                },
+                next = &mut read => return next,
+            }
+        }
+    }
+}
+
 pub(super) async fn run(link: &Link) -> io::Result<()> {
     let socket = timeout(
         Duration::from_millis(450),
@@ -189,61 +219,66 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
     )
     .await??;
     socket.set_nodelay(true)?;
-    let (read, mut write) = socket.into_split();
+    let (read, write) = socket.into_split();
     let mut input = BufReader::with_capacity(32 * 1024, read);
     let mut renew = tokio::time::interval(Duration::from_millis(750));
     renew.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut nonce = 0u64;
-    let mut last_ack = 0;
-    let mut supports_video = false;
-    let mut requested_video = None;
+    let mut sub = Subscription {
+        link,
+        write,
+        renew,
+        nonce: 0,
+        last_ack: 0,
+        supports_video: false,
+        requested_video: None,
+        sent: Instant::now(),
+    };
     let mut active_video = None;
-    let mut sent = Instant::now();
     let mut anchor: Option<Anchor> = None;
     let mut last_host_time = 0;
+    let mut bytes = [0; 4096];
     loop {
-        // Preserve a partially received header or body across renewals.
-        let incoming = batch(&mut input, link);
-        tokio::pin!(incoming);
-        let packet = loop {
-            tokio::select! {
-                biased;
-                _ = link.wake.notified(), if nonce == last_ack && nonce > 0 => {
-                    // A previously hidden view or snapshot needs an immediate
-                    // renewal. Preserve the in-progress read and clock sample.
-                    renew.reset_immediately();
-                },
-                _ = renew.tick() => {
-                    if nonce != last_ack {return Err(io::ErrorKind::TimedOut.into());}
-                    nonce += 1;
-                    let (rates, slot) = link.subscription(supports_video).ok_or_else(invalid)?;
-                    requested_video = slot;
-                    let suffix = slot.map(|n| format!(" avc={n}")).unwrap_or_default();
-                    let line = format!("{} preview {rates}{suffix} {nonce}\n", link.binding);
-                    sent = Instant::now();
-                    timeout(Duration::from_millis(150), write.write_all(line.as_bytes())).await??;
-                },
-                next = &mut incoming => break next?,
-            }
-        };
-        let h = packet;
-        if h.nonce < last_ack || h.nonce > nonce || h.sent_ms < last_host_time {
+        let (h, received) = sub.reading(directory(&mut input, link, &mut bytes)).await?;
+        if h.nonce < sub.last_ack || h.nonce > sub.nonce || h.sent_ms < last_host_time {
             return Err(invalid());
         }
         last_host_time = h.sent_ms;
-        let renewed = h.nonce > last_ack;
+        let renewed = h.nonce > sub.last_ack;
+        let sent = sub.sent;
         if renewed {
-            let sample = Anchor::measure(sent, h.received, h.received_ms, h.sent_ms)?;
+            let sample = Anchor::measure(sent, received, h.received_ms, h.sent_ms)?;
             if anchor.is_none_or(|a| {
                 a.error_ms > sample.error_ms || a.local.elapsed() >= Duration::from_secs(3)
             }) {
                 anchor = Some(sample);
             }
-            supports_video = h.h264;
-            active_video = requested_video;
-            last_ack = h.nonce;
+            sub.supports_video = h.h264;
+            active_video = sub.requested_video;
+            sub.last_ack = h.nonce;
         }
         let reference = anchor.ok_or_else(invalid)?;
+        for meta in &h.frames {
+            if meta.previous_ms.is_some() && active_video != Some(meta.index()?) {
+                return Err(invalid());
+            }
+        }
+        for meta in &h.frames {
+            let index = meta.index()?;
+            let image = sub
+                .reading(read_image(&mut input, link, index, meta))
+                .await?;
+            if let Some(at) = reference.capture(meta.captured_ms, Instant::now()) {
+                link.publish_image(
+                    index,
+                    meta.captured_ms,
+                    at,
+                    reference.error_ms,
+                    meta.preview,
+                    meta.previous_ms,
+                    image,
+                );
+            }
+        }
         let now = Instant::now();
         // Exclude capture, encoding and remote work. A batch's send stamp
         // reveals queued bytes as well as slow bodies. Only count delay
@@ -251,7 +286,7 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
         let pressure = if renewed {
             let peer = Duration::from_millis(h.sent_ms - h.received_ms);
             Delay::Renewal(
-                h.received
+                received
                     .saturating_duration_since(sent)
                     .saturating_sub(peer),
             )
@@ -262,27 +297,10 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
                 .saturating_duration_since(reference.local)
                 .saturating_sub(remote)
                 .saturating_sub(error);
-            Delay::Delivery(transit.max(now.saturating_duration_since(h.received)))
+            Delay::Delivery(transit.max(now.saturating_duration_since(received)))
         };
         if link.state.lock().unwrap().feedback(now, pressure) {
             link.wake.notify_one();
-        }
-        for (index, image) in h.images.into_iter().enumerate() {
-            let Some(image) = image else { continue };
-            if image.previous_ms.is_some() && active_video != Some(index) {
-                return Err(invalid());
-            }
-            if let Some(at) = reference.capture(image.captured_ms, now) {
-                link.publish_image(
-                    index,
-                    image.captured_ms,
-                    at,
-                    reference.error_ms,
-                    image.preview,
-                    image.previous_ms,
-                    image.jpeg,
-                );
-            }
         }
     }
 }
@@ -291,6 +309,21 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // The buffer tests collect each body so its identity can be checked.
+    async fn batch(
+        input: &mut (impl AsyncRead + Unpin),
+        link: &Link,
+    ) -> io::Result<[Option<Arc<Vec<u8>>>; 5]> {
+        let mut bytes = [0; 4096];
+        let (header, _) = directory(input, link, &mut bytes).await?;
+        let mut images = std::array::from_fn(|_| None);
+        for meta in &header.frames {
+            let index = meta.index()?;
+            images[index] = Some(read_image(input, link, index, meta).await?);
+        }
+        Ok(images)
+    }
 
     #[test]
     fn capture_clock_excludes_host_processing_and_rejects_stale_and_future_frames() {
@@ -340,6 +373,18 @@ mod tests {
             let ok = batch(&mut bytes.as_slice(), &test).await.is_ok();
             assert_eq!(ok, name == "front_left" && size == 4 && body[0] == 255);
         }
+        // A duplicate later in the directory invalidates the batch before
+        // even the first valid payload can be consumed or published.
+        let meta = json!({"name":"front_left","bytes":4,"preview":false,"capturedMs":42});
+        let header = json!({"binding":"test","nonce":1,"receivedMs":42,"sentMs":43,
+            "frames":[meta,meta]})
+        .to_string();
+        let mut bytes = (header.len() as u32).to_be_bytes().to_vec();
+        bytes.extend(header.as_bytes());
+        bytes.extend([255, 216, 255, 217]);
+        let mut stream = bytes.as_slice();
+        assert!(batch(&mut stream, &test).await.is_err());
+        assert_eq!(stream, &[255, 216, 255, 217]);
         assert!(batch(&mut 4097_u32.to_be_bytes().as_slice(), &test)
             .await
             .is_err());
@@ -386,8 +431,8 @@ mod tests {
         };
         for (length, marker) in [(15, 10), (20, 20)] {
             let result = batch(&mut stream, &link).await.unwrap();
-            for (index, image) in result.images.into_iter().enumerate() {
-                let jpeg = image.unwrap().jpeg;
+            for (index, image) in result.into_iter().enumerate() {
+                let jpeg = image.unwrap();
                 assert_eq!(jpeg.len(), length);
                 if length == 15 {
                     assert_eq!(jpeg.as_ptr(), old[index]);
@@ -443,12 +488,12 @@ mod tests {
             let batch = batch(&mut packets[tick % 2].as_slice(), &link)
                 .await
                 .unwrap();
-            for (i, image) in batch.images.into_iter().enumerate() {
+            for (i, image) in batch.into_iter().enumerate() {
                 let image = image.unwrap();
-                if Some(image.jpeg.as_ptr() as usize) == spares[i] {
+                if Some(image.as_ptr() as usize) == spares[i] {
                     reuses += 1;
                 }
-                link.publish(i, tick as u64, Instant::now(), 1., false, image.jpeg);
+                link.publish(i, tick as u64, Instant::now(), 1., false, image);
                 let frame = link.state.lock().unwrap().feeds[i].latest.clone().unwrap();
                 let Payload::Preview(body) = frame.reply(i, &args, Duration::ZERO, None) else {
                     panic!()

@@ -428,3 +428,98 @@ async fn oversized_images_are_delivered_once_and_not_pooled() {
     assert!(link.state.lock().unwrap().feeds[0].spare.is_none());
     link.close();
 }
+
+#[tokio::test]
+async fn priority_read_finishes_with_sibling_body_still_on_the_sender() {
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+        time::timeout,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let link = Arc::new(Link::new(
+        listener.local_addr().unwrap(),
+        BINDING.into(),
+        "a".repeat(32),
+    ));
+    {
+        let mut state = link.state.lock().unwrap();
+        state.active = true;
+        let until = Instant::now() + Duration::from_secs(5);
+        state.until = until;
+        for (i, fps) in [(4, 12), (0, 3)] {
+            state.feeds[i].healthy = true;
+            state.feeds[i].demand = Some((fps, until));
+        }
+        link.start(&mut state);
+    }
+    let (mut socket, _) = timeout(Duration::from_secs(2), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(&mut socket)
+        .read_line(&mut line)
+        .await
+        .unwrap();
+    assert!(line.contains("wrist_right:12"));
+    let header = serde_json::to_vec(
+        &json!({"binding":BINDING,"nonce":1,"receivedMs":1000,"sentMs":1000,"frames":[
+            {"name":"wrist_right","bytes":5,"capturedMs":1000,"preview":false},
+            {"name":"front_left","bytes":131072,"capturedMs":1000,"preview":false}
+        ]}),
+    )
+    .unwrap();
+    let mut packet = (header.len() as u32).to_be_bytes().to_vec();
+    packet.extend(header);
+    packet.extend_from_slice(&[255, 216, 7, 255, 217, 255, 216]);
+    socket.write_all(&packet).await.unwrap();
+    // Send no further bytes until the priority viewer has the first image.
+    let args = request("wrist_right");
+    let reply = timeout(Duration::from_millis(400), link.read(&args))
+        .await
+        .expect("priority blocked on sibling")
+        .unwrap();
+    assert_eq!(unpack(reply).1, [255, 216, 7, 255, 217]);
+    assert!(link.state.lock().unwrap().feeds[0].latest.is_none());
+    let mut tail = vec![42; 131068];
+    tail.extend([255, 217]);
+    socket.write_all(&tail).await.unwrap();
+    assert_eq!(
+        unpack(link.read(&request("front_left")).await.unwrap())
+            .1
+            .len(),
+        131072
+    );
+    link.close();
+}
+
+#[tokio::test]
+async fn exclusive_video_packet_moves_into_ipc_without_copying_or_losing_photos() {
+    let link = fixture();
+    let mut args = request(NAMES[0]);
+    args["h264"] = json!(true);
+    link.publish(0, 1, Instant::now(), 2., false, vec![1, 2, 3]);
+    link.read(&args).await.unwrap();
+    args["afterSample"] = json!(1);
+    let mut video = Vec::with_capacity(4096);
+    video.extend([0, 0, 1, 101, 55]);
+    let ptr = video.as_ptr();
+    link.publish_image(0, 2, Instant::now(), 2., true, Some(0), Arc::new(video));
+    let Some(Payload::Preview(packet)) = link.read(&args).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(packet.as_ptr(), ptr);
+    assert!(packet.starts_with(&[0, 0, 1, 101, 55, 10]));
+    link.publish_image(0, 2, Instant::now(), 2., true, Some(0), Arc::new(vec![9]));
+    {
+        let s = link.state.lock().unwrap();
+        assert!(s.feeds[0].latest.is_none());
+        assert!(!s.delivery_stalled());
+    }
+    let Some(Payload::Json(photo)) = link.read(&json!({"camera":NAMES[0]})).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(photo["jpegBase64"], "AQID");
+    link.close();
+}

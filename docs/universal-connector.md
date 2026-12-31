@@ -94,6 +94,15 @@ to capture and link availability. This preserves opportunities for fresh
 photos even with a quiet preview. A newly requested feed triggers a rate
 renewal without waiting for the other feeds to pause.
 
+On updated Kiosks, each requested camera wakes the native publisher on
+capture. The LAN observation path renews a 500 ms presence lease. Each
+feed has its own rate budget and only its newest pending capture is kept.
+When several images are ready together, higher requested FPS goes first.
+Ties keep their original order. An image already being written is never
+interrupted. Studio validates the full directory before reading bodies,
+then publishes each validated image immediately, even if another body is
+still arriving. This also works with older senders in their original order.
+
 If a 1.2-second native read times out and no healthy requested camera has
 a recent image, Studio retires that camera connection. It waits for the
 host to confirm the return to ordinary observations before using fallback
