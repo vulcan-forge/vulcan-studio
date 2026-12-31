@@ -362,13 +362,38 @@ impl Link {
                 }
             }
         }
+        let priority = video.is_none()
+            && network.allow_priority()
+            && feeds
+                .iter()
+                .filter(|f| f.demand.is_some_and(|(r, _)| r >= 12))
+                .count()
+                == 1;
         let mut rates = String::with_capacity(96);
         for (i, feed) in feeds.iter_mut().enumerate() {
             if let Some((requested, _)) = feed
                 .demand
                 .or_else(|| feed.photo_until.map(|until| (1, until)))
             {
-                let rate = network.rate(requested, video == Some(i));
+                // Require an actual reduced JPEG delivered recently. Never
+                // raise a tie, a full-size fallback, or a pending photo.
+                let reduced = priority
+                    && requested >= 12
+                    && feed.photo_until.is_none()
+                    && feed.latest.as_ref().is_some_and(|frame| {
+                        frame.previous_ms.is_none()
+                            && frame.captured.elapsed() < Duration::from_millis(250)
+                            && frame.jpeg.len() <= 12 * 1024
+                            && feed
+                                .original
+                                .as_ref()
+                                .is_none_or(|o| o.sample != frame.sample)
+                    });
+                let rate = if reduced {
+                    12
+                } else {
+                    network.rate(requested, video == Some(i))
+                };
                 feed.network_fps = (rate < requested).then_some(rate);
                 if !rates.is_empty() {
                     rates.push(',');
@@ -648,8 +673,18 @@ impl Link {
                     frame.cloned()
                 };
                 let quiet = if analyze {
-                    frame.is_some()
-                        && f.original.as_ref().is_some_and(|v| {
+                    // Adaptive streams may not send originals for minutes.
+                    // Only a coded video packet needs the last still instead.
+                    frame
+                        .as_ref()
+                        .and_then(|v| {
+                            if v.previous_ms.is_none() {
+                                Some(v)
+                            } else {
+                                f.original.as_ref()
+                            }
+                        })
+                        .is_some_and(|v| {
                             v.captured.elapsed() < Duration::from_millis(500) && f.scene.observe(v)
                         })
                 } else {

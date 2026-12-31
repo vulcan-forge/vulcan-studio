@@ -70,6 +70,7 @@ prost = "0.14"
 windows-sys = { version = "0.61.2", features = ["Win32_System_RemoteDesktop", "Win32_Foundation"] }
 
 [dev-dependencies]
+jpeg-encoder = "0.6.1"
 sea-orm-cli = "1.1.13"
 
 

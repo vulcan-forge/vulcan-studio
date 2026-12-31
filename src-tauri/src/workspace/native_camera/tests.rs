@@ -620,3 +620,47 @@ async fn concurrent_stills_share_a_request_without_downgrading_video() {
     );
     link.close();
 }
+
+#[tokio::test]
+async fn only_one_small_recent_preview_can_preserve_cadence_under_network_pressure() {
+    let link = fixture();
+    let now = Instant::now();
+    let until = now + Duration::from_secs(2);
+    {
+        let mut s = link.state.lock().unwrap();
+        s.feeds[0].demand = Some((12, until));
+        s.feeds[1].demand = Some((3, until));
+        s.network
+            .observe(now, Delay::Delivery(Duration::from_millis(60)));
+        s.network.observe(
+            now + Duration::from_millis(400),
+            Delay::Delivery(Duration::from_millis(60)),
+        );
+    }
+    for (id, preview, len, expected) in [
+        (1, false, 1024, 8),
+        (2, true, 16000, 8),
+        (3, true, 4000, 12),
+    ] {
+        link.publish(0, id, now, 1., preview, vec![1; len]);
+        assert_eq!(
+            link.rates().unwrap(),
+            format!("front_left:{expected},front_bottom:3")
+        );
+    }
+    link.state.lock().unwrap().feeds[1].demand = Some((12, until));
+    assert_eq!(link.rates().unwrap(), "front_left:8,front_bottom:8");
+    link.state.lock().unwrap().feeds[1].demand = Some((3, until));
+    // A control cut within the cooldown must still revoke the exception.
+    assert!(link.state.lock().unwrap().network.observe(
+        now + Duration::from_millis(410),
+        Delay::Control(Duration::from_millis(35))
+    ));
+    assert_eq!(link.rates().unwrap(), "front_left:8,front_bottom:3");
+    link.state.lock().unwrap().network.observe(
+        now + Duration::from_millis(420),
+        Delay::Delivery(Duration::from_millis(180)),
+    );
+    assert_eq!(link.rates().unwrap(), "front_left:4,front_bottom:3");
+    link.close();
+}

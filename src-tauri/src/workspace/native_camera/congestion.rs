@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(super) struct Congestion {
     level: u8,
+    control_limited: bool,
     last_cut: Option<Instant>,
     recover_after: Option<Instant>,
 }
@@ -31,8 +32,9 @@ impl Congestion {
             Delay::Renewal(d) => (d, 60, 180),
             Delay::Delivery(d) => (d, 55, 160),
         };
-        let old = self.level;
+        let old = (self.level, self.control_limited);
         if elapsed >= Duration::from_millis(high) {
+            self.control_limited |= matches!(delay, Delay::Control(_));
             self.recover_after = Some(now + Duration::from_secs(2));
             if elapsed >= Duration::from_millis(critical) {
                 self.level = 3;
@@ -42,7 +44,7 @@ impl Congestion {
             {
                 self.level = (self.level + 1).min(3);
             }
-            if self.level > old {
+            if self.level > old.0 {
                 self.last_cut = Some(now);
             }
         } else if self.level > 0 {
@@ -57,7 +59,16 @@ impl Congestion {
                 self.recover_after = Some(now + Duration::from_secs(2));
             }
         }
-        old != self.level
+        if self.level == 0 {
+            self.control_limited = false;
+        }
+        old != (self.level, self.control_limited)
+    }
+
+    // A small, reduced JPEG can spend the savings on cadence, but a
+    // slow control receipt vetoes that until the link has fully recovered.
+    pub(super) fn allow_priority(&self) -> bool {
+        !self.control_limited && matches!(self.level, 1 | 2)
     }
 
     // Preserve the high-rate view. An 8 FPS minimum keeps an active AVC

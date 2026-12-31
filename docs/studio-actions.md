@@ -108,8 +108,9 @@ cameras-only view. When multiple tiles are visible, quiet unpinned views
 can drop to 2 FPS to free capacity for active views. Hidden tiles stop
 requesting previews. This changes preview scheduling only.
 
-On the native camera link, Studio samples a 40 × 30 grayscale thumbnail
-of the original JPEG in a Rust background task. It samples at most once
+On the native camera link, Studio compares JPEGs on a common 20 × 15
+grayscale grid in a Rust background task. The grid covers the same scene
+at 320 × 240, 240 × 180 and 160 × 120. It samples at most once
 every 450 ms per feed while multiple cameras are requested. Exact repeats
 reuse the prior result. After two seconds without a significant change,
 the tile can yield bandwidth. The webview skips pixel readback when this
@@ -118,8 +119,10 @@ These hints affect preview pacing only. Agents receive no new image access.
 
 With a compatible Kiosk, Rust receives camera data over TCP 5559.
 The existing observation channel still supplies identity, motor state and
-camera health. Each visible tile has one pending read. When its frame budget
-allows, that read returns the newest capture. A new sample with identical
+camera health. Each visible tile has one pending read. For timed native
+frames Studio can start waiting after 40% of the frame period to absorb
+capture jitter. Local decode and byte limits still apply. The read waits
+for a newer capture and returns the latest available sample. A new sample with identical
 pixels can advance the clock without sending a second JPEG to the webview.
 After demand expires, the native connection stays open with JPEGs paused.
 A still request can wake the stream independently of the camera grid.

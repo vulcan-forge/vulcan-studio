@@ -139,6 +139,24 @@ test("preview rate ramps up, reduces repeat traffic and recovers after slow read
   } finally {feed.visible(false);}
 });
 
+test("paced native feeds wait for a new sample early but retain local work limits", () => {
+  const feeds = Array.from({length:5}, previewPacer);
+  const main = feeds[0]!;
+  for (const feed of feeds) feed.visible(true);
+  try {
+    main.prioritize(true);
+    for (let i=0; i<15; i++) main.delay(5, 8192, false, false, true);
+    expect(main.targetFps()).toBe(12);
+    expect(main.delay(5, 8192, false, false, true) + 5).toBe(34);
+    expect(main.delay(5, 0, true, false, true) + 5).toBe(34);
+    expect(main.delay(5, 8192, false, false) + 5).toBe(84);
+    expect(main.delay(5, 512*1024, false, false, true) + 5).toBeGreaterThanOrEqual(167);
+    expect(main.delay(150, 8192, false, false, true) + 150).toBeGreaterThanOrEqual(250);
+    expect(feeds[1]!.delay(5, 8192, false, true, true) + 5).toBe(200);
+    expect(feeds[1]!.delay(5, 0, true, true, true) + 5).toBe(500);
+  } finally { for (const feed of feeds) feed.visible(false); }
+});
+
 test("visible tiles share frame and byte budgets and release their share when hidden", () => {
   const feeds=Array.from({length:5},previewPacer);
   for(const f of feeds){f.visible(true);f.visible(true);}

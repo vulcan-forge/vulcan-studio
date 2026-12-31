@@ -124,7 +124,7 @@ const CameraFeed = memo(function CameraFeed({ id, name, active, still=false, pri
         // A native scene result avoids synchronous pixel readback in the webview.
         const sample = data.event?.quiet === undefined ? pace.sample : undefined;
         const advance = (loadMs: number, unchanged: boolean) => {
-          delay = pace.delay(loadMs, bytes, unchanged, data.event?.quiet);
+          delay = pace.delay(loadMs, bytes, unchanged, data.event?.quiet, !!data.event?.stagesMs);
           if (data.event) {
             cursor = {afterSample: data.event.sampleId, minIntervalMs: Math.min(delay, 500)};
           }

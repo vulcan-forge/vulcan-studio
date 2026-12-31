@@ -157,6 +157,11 @@ budget immediately. Recovery requires clean camera acknowledgments, with
 at least two seconds between increases. The original display targets
 stay intact. Quiet or hidden tiles receive no extra demand. An active
 H.264 feed retains an 8 FPS minimum requested rate to avoid encoder restarts.
+Under moderate network pressure a single JPEG feed requesting at least
+12 FPS can retain 12 FPS if its latest reduced frame is under 250 ms old
+and at most 12 KiB. A pending photo, active video encoder, severe delay
+or control slowdown disables this allowance. Following a control slowdown
+it stays disabled until the normal budget returns.
 The optional binary preview field `networkFps` reports the lower requested
 rate. It is absent at normal rates. The Kiosk can still send original JPEGs
 for snapshots and apply its own bandwidth controls.

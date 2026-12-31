@@ -173,15 +173,20 @@ export function previewPacer() {
     scene.reset();
     nextCheck = 0;
   }
-  function ceiling() {
+  function shareOfBudget() {
     const feeds = Math.max(1, visibleFeeds);
     const main = Math.min(15 / 24, 4 / (feeds + 3 * pinnedFeeds));
     const ordinary = Math.max(1, feeds - pinnedFeeds);
     const remaining = 1 - pinnedFeeds * main;
     const low = Math.min(2 / 24, remaining / ordinary);
-    const share = pinned && visible ? main : quiet && feeds > 1 ? low :
+    return pinned && visible ? main : quiet && feeds > 1 ? low :
       (remaining - quietFeeds * low) / Math.max(1, ordinary - quietFeeds);
-    return Math.min(15, 24 * share, 6 * 1024 * 1024 * share / Math.max(1, frameBytes), loadLimit);
+  }
+  function workLimit(share: number) {
+    return Math.min(6 * 1024 * 1024 * share / Math.max(1, frameBytes), loadLimit);
+  }
+  function ceiling(share = shareOfBudget()) {
+    return Math.min(15, 24 * share, workLimit(share));
   }
   return {
     visible(next: boolean) {
@@ -228,7 +233,7 @@ export function previewPacer() {
     targetFps() {
       return Math.max(1, Math.round(ceiling()));
     },
-    delay(elapsedMs: number, bytes: number, unchanged: boolean, nativeQuiet?: boolean) {
+    delay(elapsedMs: number, bytes: number, unchanged: boolean, nativeQuiet?: boolean, sourcePaced = false) {
       if (nativeQuiet !== undefined) {
         setQuiet(nativeQuiet && visible && !pinned && visibleFeeds > 1);
       } else if (unchanged && visible && !pinned && visibleFeeds > 1)
@@ -236,8 +241,16 @@ export function previewPacer() {
       if (bytes > 0) frameBytes = bytes;
       // Leave at least 40% of the period free for controls and UI work.
       loadLimit = 600 / Math.max(1, elapsedMs);
-      fps = Math.min(ceiling(), unchanged ? Math.max(2, fps * .7) : fps + 1);
-      return Math.max(1, Math.ceil(1000 / fps - elapsedMs));
+      const share = shareOfBudget();
+      const backoff = unchanged && !(sourcePaced && pinned);
+      fps = Math.min(ceiling(share), backoff ? Math.max(2, fps * .7) : fps + 1);
+      // Kiosk already meters native samples. Arm the next-sample wait
+      // early to absorb capture jitter without polling or letting bursts
+      // bypass the local byte and decode limits.
+      const period = sourcePaced && !backoff
+        ? Math.max(400 / fps, 1000 / workLimit(share))
+        : 1000 / fps;
+      return Math.max(1, Math.ceil(period - elapsedMs));
     },
   };
 }
