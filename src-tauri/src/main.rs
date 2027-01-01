@@ -399,6 +399,7 @@ fn main() {
             //----------------------------------------------------------//
             workspace::workspace_request,
             workspace::workspace_camera_frame,
+            workspace::workspace_operator_sample,
             workspace::voice_input,
             workspace::workspace_info,
             workspace::agent_surface::agent_surface_register,

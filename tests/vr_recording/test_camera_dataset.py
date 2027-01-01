@@ -1,5 +1,4 @@
 """Offline round trip using the LeRobot v3 format and no hardware."""
-import base64
 import io
 import json
 import subprocess
@@ -18,7 +17,7 @@ class CameraEpisode(unittest.TestCase):
     def test_round_trip(self):
         buffer = io.BytesIO()
         Image.new("RGB", (480, 360), "blue").save(buffer, format="JPEG")
-        jpeg = base64.b64encode(buffer.getvalue()).decode()
+        jpeg = buffer.getvalue()
         commands = [
             {},
             {"operation": "servo", "joint": "left_elbow_flex.pos", "target": 2.0},
@@ -27,23 +26,29 @@ class CameraEpisode(unittest.TestCase):
         ]
         frames = [
             {"state": {"left_elbow_flex.pos": 1.0, "x.vel": 0.0},
-             "sent": sent, "speed": 0.1, "jpeg": jpeg, "elapsed": i * 0.25}
+             "sent": sent, "speed": 0.1, "jpeg": jpeg, "elapsed": i * 0.25, "age": 0.02}
             for i, sent in enumerate(commands)
         ]
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             staging = Path(folder) / "vulcan-recording" / ".test.partial"
             root = Path(folder) / "vulcan-studio" / "test"
-            # Use the same newline-delimited input and inline script as Studio.
+            # Same framed JPEG stream and inline script as Studio.
             writer = Path(__file__).resolve().parents[2] / "scripts/robot_bridge/camera_dataset.py"
             subprocess.run(
                 [sys.executable, "-B", "-c", writer.read_text(encoding="utf8"), str(staging)],
-                input="".join(json.dumps(frame) + "\n" for frame in frames),
-                text=True, check=True, timeout=60,
+                input=b"".join(json.dumps({**frame, "jpeg": None, "bytes": len(jpeg)}).encode() + b"\n" + jpeg
+                               for frame in frames),
+                check=True, timeout=60,
             )
             root.parent.mkdir()
             staging.rename(root)
             info = json.loads((root / "meta/info.json").read_text())
             self.assertEqual(info["codebase_version"], "v3.0")
+            self.assertEqual(info["fps"], 30)
+            timing = json.loads((root / "meta/capture_timing.json").read_text())
+            self.assertEqual(timing["measured_fps"], 4)
+            self.assertEqual(timing["intervals_over_50ms"], 3)
+            self.assertEqual(timing["max_interval_ms"], 250)
             self.assertEqual(info["total_frames"], 4)
             self.assertEqual(info["total_episodes"], 1)
             rows = pq.read_table(next((root / "data").rglob("*.parquet"))).to_pylist()
@@ -60,6 +65,19 @@ class CameraEpisode(unittest.TestCase):
             self.assertEqual(episode["dataset_to_index"], 4)
             self.assertEqual(episode["stats/action/count"], [4])
             self.assertEqual(json.loads((root / "meta/stats.json").read_text())["action"]["max"][0], 2)
+            self.assertAlmostEqual(rows[1]["feedback_age_seconds"], 0.02)
+            with self.assertRaises(ValueError):
+                save([frames[0], frames[0]], staging)
+            save([{**frames[0], "elapsed": i / 30} for i in range(130)], staging)
+            parquet = pq.ParquetFile(next((staging / "data").rglob("*.parquet")))
+            self.assertEqual(parquet.num_row_groups, 3)
+            self.assertEqual(parquet.metadata.num_rows, 130)
+            self.assertAlmostEqual(parquet.read()["timestamp"][90].as_py(), 3)
+            parquet.close()
+            timing = json.loads((staging / "meta/capture_timing.json").read_text())
+            self.assertAlmostEqual(timing["measured_fps"], 30, places=5)
+            self.assertEqual(timing["intervals_over_50ms"], 0)
+            staging = Path(folder) / "invalid"
             frames[1]["state"] = {}
             with self.assertRaises(ValueError):
                 save(frames, staging)

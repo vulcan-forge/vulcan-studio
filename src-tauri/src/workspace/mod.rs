@@ -362,6 +362,21 @@ pub async fn workspace_camera_frame(
     Ok(tauri::ipc::Response::new(packet))
 }
 
+// Owner-only recording ingress. This cannot send controls or refresh the watchdog.
+#[tauri::command]
+pub async fn workspace_operator_sample(
+    state: tauri::State<'_, DesktopWorkspace>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(jpeg) = request.body() else {
+        return Err("Expected binary camera input.".into());
+    };
+    let header = |name: &str| request.headers().get(name).and_then(|h| h.to_str().ok()).ok_or("Missing recording header.");
+    let nonce = header("x-session")?;
+    let media = header("x-media-time")?.parse::<f64>().map_err(|_| "Invalid capture time.")?;
+    camera_teleop::record_sample(&state.robot_token, nonce, media, jpeg).await
+}
+
 /// Native composer only. No web relay, MCP or generic robot tool can open the mic.
 #[tauri::command]
 pub async fn voice_input(app:tauri::AppHandle, state:tauri::State<'_,DesktopWorkspace>,action:String,body:Value)->Result<Value,String>{

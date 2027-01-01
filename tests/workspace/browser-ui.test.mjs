@@ -67,7 +67,17 @@ await page.addInitScript(({ frame,profile }) => {
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {unregisterListener:()=>{}};
   window.__TAURI_INTERNALS__ = {
     transformCallback: callback => state.callbacks.push(callback), unregisterCallback: () => {},
-    invoke: async (command, args = {}) => {
+    invoke: async (command, args = {}, options = {}) => {
+      if (command === 'workspace_operator_sample') {
+        const time=Number(options.headers['x-media-time']);
+        const camera=state.camera;
+        if (!camera.recording || camera.nonce!==options.headers['x-session'] ||
+            !(args instanceof ArrayBuffer) || new Uint8Array(args)[0]!==255 ||
+            !(time>(camera.lastSample??-1))) throw Error('Invalid operator frame');
+        camera.lastSample=time;
+        camera.samples++;
+        return;
+      }
       state.calls.push({ command, args });
       if (command === 'agent_setup') {
         if(args.action==='probe')return args.provider==='codex'?'ready':state.installed===args.provider?(args.provider==='claude'?'api':'login'):'missing';
@@ -142,9 +152,9 @@ await page.addInitScript(({ frame,profile }) => {
         if (args.area === 'camera') {
           const camera = state.camera ??= {connected:false,armed:false,running:false,frames:0};
           if(args.action==='connect') camera.connected=true;
-          if(args.action==='arm') Object.assign(camera,{armed:true,running:!args.body.delegate});
+          if(args.action==='arm') Object.assign(camera,{armed:true,running:!args.body.delegate,recording:args.body.record&&!args.body.delegate,nonce:args.body.nonce,samples:0,lastSample:null});
           if(args.action==='frame') camera.frames++;
-          if(args.action==='stop') Object.assign(camera,{armed:false,running:false});
+          if(args.action==='stop') Object.assign(camera,{armed:false,running:false,recording:false});
           return {ok:true,data:{...camera}};
         }
         if (args.area === 'robots') {
@@ -946,15 +956,18 @@ try {
   await robot.getByText('Local preview').waitFor();
   assert.equal(await page.evaluate(()=>window.__workspaceTest.camera.frames),0);
   assert(await robot.getByRole('checkbox',{name:/Record locally/}).isEnabled());
+  await robot.getByRole('checkbox',{name:/Record locally/}).check();
   await robot.getByLabel('Wheel gestures').fill('Peace sign = turn left');
   await page.screenshot({path:join(tmpdir(),'vulcan-teleoperator.png')});
   await robot.getByRole('button',{name:'Start teleoperator'}).click();
   await page.waitForFunction(()=>window.__workspaceTest.camera.frames>=5);
+  assert(await page.evaluate(()=>window.__workspaceTest.camera.samples>window.__workspaceTest.camera.frames));
   assert(await page.evaluate(()=>window.__workspaceTest.calls.some(c=>c.args.action==='frame'&&c.args.body.pose.length===768&&c.args.body.jpeg.startsWith('/9j/'))));
   await robot.getByRole('button',{name:'Stop teleoperator'}).click();
   await robot.getByLabel('Allow agent start via MCP').check();
   await robot.getByRole('button',{name:'Allow agent start',exact:true}).click();
   await robot.getByText('Waiting for agent').waitFor();
+  assert.equal(await page.evaluate(()=>window.__workspaceTest.camera.samples),0);
   await view("Status");
   await page.waitForFunction(()=>!window.__workspaceTest.camera.armed);
   await setting("Camera teleoperator");

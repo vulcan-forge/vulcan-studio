@@ -1,5 +1,6 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { Camera, Square } from './icons';
 import { workspaceFetch } from '../lib/transport';
 import type { RobotConnection } from '../lib/robot-runtime';
@@ -22,6 +23,14 @@ async function request(id: string, action: string, args: Record<string, unknown>
     return data;
 }
 
+function draw(ctx: CanvasRenderingContext2D, video: HTMLVideoElement) {
+    const ratio = Math.min(480 / video.videoWidth, 360 / video.videoHeight);
+    const w = video.videoWidth * ratio,
+        h = video.videoHeight * ratio;
+    ctx.fillRect(0, 0, 480, 360);
+    ctx.drawImage(video, (480 - w) / 2, (360 - h) / 2, w, h);
+}
+
 function sampler() {
     const canvas = document.createElement('canvas'),
         grid = document.createElement('canvas');
@@ -36,11 +45,7 @@ function sampler() {
         if (!ctx || !small || video.readyState < 2 || video.paused || video.currentTime <= time || !video.videoWidth)
             throw new Error('Camera paused. Check the feed and start again.');
         time = video.currentTime;
-        const ratio = Math.min(480 / video.videoWidth, 360 / video.videoHeight);
-        const w = video.videoWidth * ratio,
-            h = video.videoHeight * ratio;
-        ctx.fillRect(0, 0, 480, 360);
-        ctx.drawImage(video, (480 - w) / 2, (360 - h) / 2, w, h);
+        draw(ctx, video);
         small.drawImage(canvas, 0, 0, 32, 24);
         const pixels = small.getImageData(0, 0, 32, 24).data;
         const pose = Array.from({ length: 768 }, (_, i) => Math.round((pixels[i * 4]! + pixels[i * 4 + 1]! * 2 + pixels[i * 4 + 2]!) / 4));
@@ -178,6 +183,64 @@ export function Teleoperator({
         return () => clearInterval(timer);
     }, [gesturesMode, id, status?.armed, stop]);
 
+    // Recording never calls the gesture endpoint. Accept only newly presented
+    // frames, with one JPEG encode and native write in flight at most.
+    useEffect(() => {
+        const video = feed.current;
+        const ticket = nonce.current;
+        if (!gesturesMode || !status?.recording || !video || !ticket) return;
+        const canvas = document.createElement('canvas');
+        canvas.width = 480;
+        canvas.height = 360;
+        const ctx = canvas.getContext('2d');
+        let cancelled = false;
+        let handle = 0;
+        let busy = false;
+        let next = -1;
+        const active = () => !cancelled && nonce.current === ticket;
+        const fail = (error: unknown) => {
+            if (active()) {
+                setError(message(error));
+                stop();
+            }
+        };
+        if (!ctx || !video.requestVideoFrameCallback) {
+            fail('This device cannot record fresh camera frames.');
+            return;
+        }
+        const frame: VideoFrameRequestCallback = (_, { mediaTime }) => {
+            if (!active()) return;
+            handle = video.requestVideoFrameCallback(frame);
+            if (busy || mediaTime + 0.003 < next || video.paused || video.readyState < 2 || !video.videoWidth) return;
+            next = Math.max(next + 1 / 30, mediaTime + 1 / 30 - 0.005);
+            busy = true;
+            try {
+                draw(ctx, video);
+                canvas.toBlob(async (blob) => {
+                    try {
+                        if (!active()) return;
+                        if (!blob) throw new Error('Could not encode camera frame.');
+                        const jpeg = await blob.arrayBuffer();
+                        if (active()) await invoke('workspace_operator_sample', jpeg, {
+                            headers: { 'x-session': ticket, 'x-media-time': String(mediaTime) },
+                        });
+                    } catch (error) {
+                        fail(error);
+                    } finally {
+                        busy = false;
+                    }
+                }, 'image/jpeg', 0.65);
+            } catch (error) {
+                fail(error);
+            }
+        };
+        handle = video.requestVideoFrameCallback(frame);
+        return () => {
+            cancelled = true;
+            video.cancelVideoFrameCallback(handle);
+        };
+    }, [gesturesMode, status?.recording, stop]);
+
     async function openCamera() {
         stop(true);
         const version = generation.current;
@@ -187,7 +250,7 @@ export function Teleoperator({
             if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera access is unavailable on this device.');
             const media = await navigator.mediaDevices.getUserMedia({
                 audio: false,
-                video: device ? { deviceId: { exact: device } } : { facingMode: 'user' },
+                video: { frameRate: { ideal: 30 }, ...(device ? { deviceId: { exact: device } } : { facingMode: 'user' }) },
             });
             if (generation.current !== version || !feed.current) {
                 media.getTracks().forEach((t) => t.stop());

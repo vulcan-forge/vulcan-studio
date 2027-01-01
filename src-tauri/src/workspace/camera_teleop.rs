@@ -11,7 +11,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::AsyncWriteExt,
     process::Command,
     sync::{oneshot, Mutex},
 };
@@ -19,7 +18,8 @@ use tokio::{
 const SPEED: f64 = 0.1;
 const GAP: Duration = Duration::from_millis(800);
 const MAX_AGE: Duration = Duration::from_secs(4);
-const MAX_FRAMES: usize = 1200;
+mod recording;
+use recording::Recording;
 type Result<T> = std::result::Result<T, String>;
 
 struct Pending {
@@ -33,12 +33,11 @@ struct Session {
     ip: String,
     gestures: String,
     running: bool,
-    recording: bool,
+    recording: Option<Recording>,
     started: Instant,
     last: Instant,
     pending: Option<Pending>,
     last_action: String,
-    frames: Vec<Value>,
 }
 struct State {
     agent: Option<Astra>,
@@ -56,9 +55,9 @@ static STATE: Mutex<State> = Mutex::const_new(State {
 impl State {
     fn public(&self, id: &str) -> Value {
         let active = self.session.as_ref().filter(|s| s.id == id);
-        json!({"model":astra::MODEL,"connected":self.agent.is_some(),"armed":active.is_some(),"awaitingAgent":active.is_some_and(|s|!s.running),"recordOnStart":active.is_some_and(|s|s.recording),
-        "running":active.is_some_and(|s|s.running),"recording":active.is_some_and(|s|s.running && s.recording),
-        "frames":active.map_or(0,|s|s.frames.len()),"action":active.map(|s|&s.last_action),
+        json!({"model":astra::MODEL,"connected":self.agent.is_some(),"armed":active.is_some(),"awaitingAgent":active.is_some_and(|s|!s.running),"recordOnStart":active.is_some_and(|s|s.recording.is_some()),
+        "running":active.is_some_and(|s|s.running),"recording":active.is_some_and(|s|s.running && s.recording.is_some()),
+        "frames":active.map_or(0,|s|s.recording.as_ref().map_or(0, |r| r.count)),"action":active.map(|s|&s.last_action),
         "saving":self.saving,"message":self.outcome.as_ref().filter(|(robot,_)|robot==id).map(|(_,msg)|msg)})
     }
     fn finish(&mut self, reason: &str) {
@@ -67,12 +66,12 @@ impl State {
         };
         let id = session.id;
         self.outcome = Some((id.clone(), reason.into()));
-        if session.frames.is_empty() {
+        let Some(recording) = session.recording.filter(|r| r.count > 0) else {
             return;
-        }
+        };
         self.saving = true;
         tauri::async_runtime::spawn(async move {
-            let result = save(session.frames).await;
+            let result = save(recording).await;
             let mut state = STATE.lock().await;
             state.saving = false;
             let detail = match result {
@@ -88,7 +87,8 @@ impl State {
     }
 }
 
-async fn save(frames: Vec<Value>) -> Result<String> {
+async fn save(recording: Recording) -> Result<String> {
+    let file = recording.finish().await?;
     let name = format!("camera-{}", uuid::Uuid::new_v4());
     let root = DirectoryService::dataset_cache_dir()?
         .join("vulcan-studio")
@@ -126,7 +126,7 @@ async fn save(frames: Vec<Value>) -> Result<String> {
         include_str!("../../../scripts/robot_bridge/camera_dataset.py"),
     ])
     .arg(&staging)
-    .stdin(Stdio::piped())
+    .stdin(Stdio::from(file))
     .stdout(Stdio::null())
     .stderr(Stdio::null())
     .kill_on_drop(true);
@@ -136,20 +136,6 @@ async fn save(frames: Vec<Value>) -> Result<String> {
         .spawn()
         .map_err(|_| "Could not start the dataset exporter.")?;
     let status = tokio::time::timeout(Duration::from_secs(180), async {
-        let mut input = child.stdin.take().ok_or("Missing dataset input.")?;
-        // Stream one JSON line per frame, reusing storage rather than creating
-        // a second complete copy of a five-minute recording.
-        let mut line = Vec::new();
-        for frame in frames {
-            line.clear();
-            serde_json::to_writer(&mut line, &frame).map_err(|_| "Invalid recording.")?;
-            line.push(b'\n');
-            input
-                .write_all(&line)
-                .await
-                .map_err(|_| "Could not send sample to the dataset exporter.")?;
-        }
-        drop(input);
         child
             .wait()
             .await
@@ -305,6 +291,13 @@ impl Session {
         if self.last.elapsed() > GAP || self.started.elapsed() > Duration::from_secs(300) {
             return Err("Session expired. Stopped.".into());
         }
+        if self
+            .recording
+            .as_ref()
+            .is_some_and(|r| r.epoch != connection["linkEpoch"])
+        {
+            return Err("Recording connection changed.".into());
+        }
         self.last = now;
         if !self.running {
             return Ok(());
@@ -375,14 +368,34 @@ impl Session {
                 }
             });
         }
-        if self.recording {
-            self.frames.push(json!({"state":connection["observation"]["state"],"sent":sent,"speed":SPEED,"jpeg":jpeg,"elapsed":now.duration_since(self.started).as_secs_f64()}));
-            if self.frames.len() >= MAX_FRAMES {
-                return Err("Recording complete.".into());
-            }
+        if let Some(recording) = &mut self.recording {
+            recording.update(connection, sent, now);
         }
         Ok(())
     }
+}
+
+pub(super) async fn record_sample(token: &str, nonce: &str, media: f64, jpeg: &[u8]) -> Result<()> {
+    let mut state = STATE.lock().await;
+    let s = state
+        .session
+        .as_mut()
+        .filter(|s| {
+            s.running
+                && s.nonce == nonce
+                && s.last.elapsed() < GAP
+                && s.started.elapsed() < Duration::from_secs(300)
+        })
+        .ok_or("Recording session ended.")?;
+    let robot = super::registry::preview_robot(token, &s.id)?;
+    let (id, ip) = execution::target(&robot)?;
+    if id != s.id || ip != s.ip {
+        return Err("Recording target changed.".into());
+    }
+    s.recording
+        .as_mut()
+        .ok_or("Recording is disabled.")?
+        .append(ip, media, jpeg)
 }
 
 pub async fn native(token: &str, action: &str, body: &Value) -> Result<Value> {
@@ -460,10 +473,9 @@ pub async fn native(token: &str, action: &str, body: &Value) -> Result<Value> {
             last: now,
             gestures: gestures.into(),
             running: body["delegate"] != true,
-            recording,
+            recording: recording.then(|| Recording::new(&connection)),
             pending: None,
             last_action: "hold".into(),
-            frames: vec![],
         });
         state.outcome = None;
     } else if let Some(s) = state
@@ -502,7 +514,7 @@ mod tests {
                 ip: "192.168.1.2".into(),
                 gestures: "private mappings".into(),
                 running: true,
-                recording: false,
+                recording: None,
                 started: now,
                 last: now,
                 pending: Some(Pending {
@@ -511,7 +523,6 @@ mod tests {
                     result: rx,
                 }),
                 last_action: "hold".into(),
-                frames: vec![],
             }),
         };
         assert_eq!(state.public("other")["running"], false);

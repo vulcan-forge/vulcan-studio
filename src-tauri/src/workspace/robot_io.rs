@@ -235,6 +235,13 @@ fn routes() -> &'static std::sync::Mutex<HashMap<std::net::Ipv4Addr, Route>> {
     ROUTES.get_or_init(Default::default)
 }
 
+// Read the native cache without a worker request or touching the control channel.
+pub(super) fn recording_status(ip: &str) -> Option<Value> {
+    let ip = ip.parse::<std::net::Ipv4Addr>().ok()?;
+    let Route::Native(session) = routes().lock().unwrap().get(&ip).cloned()? else { return None };
+    Some(session.status(true))
+}
+
 // None selects the existing compatibility status check. A native failure
 // is terminal for this input, even if the robot reconnects immediately.
 pub(super) fn motion_epoch(ip: &str, endpoint: &Value, part: &str) -> Option<Result<String, String>> {

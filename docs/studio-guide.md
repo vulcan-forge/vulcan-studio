@@ -271,10 +271,20 @@ Studio stores settings, robot configuration and model downloads under
 On first export, uv may need network access to prepare NumPy, Pillow and
 PyArrow. Studio writes one local
 LeRobot v3 episode under `~/.cache/huggingface/lerobot/vulcan-studio/camera-*`.
-The target rate is 4 Hz. `elapsed_seconds` records actual sample times. The
-action vector uses sent targets with stationary base values and observed joint
-positions on hold frames. It describes commands, not measured outcomes.
-The app buffers samples in memory and finalizes on stop or normal exit.
+Studio targets 30 FPS for the operator camera independently of the 4 Hz
+gesture loop. This episode does not include the robot's camera feeds.
+Slow cameras, encoding or storage can reduce the actual rate. Studio skips
+missed frames. Both `timestamp` and `elapsed_seconds` preserve the camera
+timeline from the first recorded frame, including gaps. Tools that require
+uniform frame intervals may need resampling before training.
+Open `meta/capture_timing.json` for measured FPS, duration, the count of
+intervals longer than 50 ms and the 95th percentile and longest intervals.
+`feedback_age_seconds` measures robot feedback age at ingestion. Native links
+use the latest observation, while compatibility links reuse the last control
+sample. Each sent target appears on the next recorded frame. Hold frames
+use stationary base values and observed joint positions.
+Studio buffers up to 16 samples for a temporary disk file, then finalizes
+the episode on stop or normal exit.
 Force-quitting can lose unfinished data. No dataset is published to the Hub.
 
 ### Agent access
