@@ -21,6 +21,12 @@ struct Header<'a> {
     adaptive: bool,
     #[serde(default)]
     on_demand: bool,
+    #[serde(default)]
+    dataset_v1: bool,
+    #[serde(default)]
+    dataset_pacing: bool,
+    #[serde(default)]
+    dataset: bool,
     binding: &'a str,
     nonce: u64,
     received_ms: u64,
@@ -107,7 +113,7 @@ async fn read_image(
     index: usize,
     meta: &Meta<'_>,
 ) -> io::Result<Arc<Vec<u8>>> {
-    let trailer = if meta.previous_ms.is_some() { 384 } else { 0 };
+    let trailer = if meta.preview { 384 } else { 0 };
     let mut jpeg = link.receive_buffer(index, meta.bytes + trailer);
     let bytes = Arc::get_mut(&mut jpeg).expect("exclusive receive buffer");
     bytes.clear();
@@ -220,8 +226,8 @@ impl Subscription<'_> {
                     let (rates, slot, quality, photos) = self.link.subscription(self.supports_video).ok_or_else(invalid)?;
                     self.requested_video = slot;
                     let mut suffix = slot.map(|n| format!(" avc={n}")).unwrap_or_default();
-                    self.requested_adaptive = self.adaptive;
-                    if self.adaptive {
+                    self.requested_adaptive = self.adaptive && !rates.starts_with("dataset");
+                    if self.requested_adaptive {
                         use std::fmt::Write;
                         write!(suffix, " adaptive={quality}").unwrap();
                         if self.on_demand {write!(suffix," photos={photos}").unwrap();}
@@ -244,7 +250,10 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
     .await??;
     socket.set_nodelay(true)?;
     let (read, write) = socket.into_split();
-    let mut input = BufReader::with_capacity(32 * 1024, read);
+    // Buffer small headers only. A large read_buf can then go straight
+    // from the socket into the camera allocation instead of through a
+    // second 32 KiB staging buffer for most 320x240 JPEGs.
+    let mut input = BufReader::with_capacity(512, read);
     let mut renew = tokio::time::interval(Duration::from_millis(750));
     renew.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut sub = Subscription {
@@ -294,6 +303,11 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
             {
                 sub.renew.reset_immediately();
             }
+            {
+                let mut state=link.state.lock().unwrap();
+                state.supports_dataset=h.dataset_v1;
+                state.dataset_pacing=h.dataset_pacing;
+            }
             sub.supports_video = h.h264;
             active_video = sub.requested_video;
             adaptive = sub.requested_adaptive && h.adaptive;
@@ -321,6 +335,16 @@ pub(super) async fn run(link: &Link) -> io::Result<()> {
             };
             let arrived = Instant::now();
             if let Some(at) = reference.capture(meta.captured_ms, arrived) {
+                if h.dataset && h.dataset_v1 && !meta.preview && meta.previous_ms.is_none() {
+                    if let Body::Image(bytes) = &image {
+                        let state = link.state.lock().unwrap();
+                        if state.live() && state.active && state.feeds[index].healthy {
+                            if let Some(tx) = &state.dataset {
+                                let _ = tx.try_send((index, meta.captured_ms, bytes.clone()));
+                            }
+                        }
+                    }
+                }
                 link.publish_timed(
                     index,
                     meta.captured_ms,

@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(super) struct Congestion {
     level: u8,
+    growing: u8,
+    delivery: Option<(Instant, u64)>,
     control_limited: bool,
     last_cut: Option<Instant>,
     recover_after: Option<Instant>,
@@ -20,6 +22,14 @@ pub(super) enum Delay {
 }
 
 impl Congestion {
+    pub(super) fn dataset(&self) -> &'static str {
+        match self.level {
+            3 => "dataset10",
+            2 => "dataset15",
+            _ => "dataset",
+        }
+    }
+
     pub(super) fn profile(&self) -> u8 {
         self.level.min(2)
     }
@@ -33,7 +43,22 @@ impl Congestion {
             Delay::Delivery(d) => (d, 55, 160),
         };
         let old = (self.level, self.control_limited);
-        if elapsed >= Duration::from_millis(high) {
+        // React to sustained queue growth before reaching the hard threshold.
+        let mut rising = false;
+        if let Delay::Delivery(d) = delay {
+            let ms = d.as_millis() as u64;
+            self.growing = match self.delivery.replace((now, ms)) {
+                Some((at, last))
+                    if now.saturating_duration_since(at) < Duration::from_millis(500)
+                        && ms >= last.saturating_add(3) =>
+                {
+                    self.growing.saturating_add(1)
+                }
+                _ => 0,
+            };
+            rising = self.growing >= 3 && ms >= 22;
+        }
+        if rising || elapsed >= Duration::from_millis(high) {
             self.control_limited |= matches!(delay, Delay::Control(_));
             self.recover_after = Some(now + Duration::from_secs(2));
             if elapsed >= Duration::from_millis(critical) {
@@ -87,6 +112,21 @@ impl Congestion {
         };
         requested.min(cap)
     }
+}
+
+#[test]
+fn queue_growth_precedes_hard_cut() {
+    let mut c = Congestion::default();
+    let t = Instant::now();
+    for ms in [8, 14, 20, 26] {
+        c.observe(t, Delay::Delivery(Duration::from_millis(ms)));
+    }
+    assert_eq!(c.profile(), 1);
+    assert_eq!(c.dataset(), "dataset");
+    c.observe(t, Delay::Control(Duration::from_millis(90)));
+    assert_eq!(c.dataset(), "dataset10");
+    c.observe(t + Duration::from_secs(3), Delay::Renewal(Duration::ZERO));
+    assert_eq!(c.dataset(), "dataset15");
 }
 
 #[cfg(test)]

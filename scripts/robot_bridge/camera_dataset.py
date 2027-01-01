@@ -27,15 +27,8 @@ def sample(frame, names):
         action[key] = sign * frame["speed"]
     if action.keys() != set(names):
         raise ValueError("Missing robot feedback for recorded action")
-    jpeg = frame["jpeg"]
-    with Image.open(io.BytesIO(jpeg)) as image:
-        if image.size != (480, 360):
-            raise ValueError("Unexpected camera dimensions")
-        rgb = np.asarray(image.convert("RGB"))
     return {
         "task": "Mirror the camera operator",
-        "jpeg": jpeg,
-        "observation.images.operator": rgb,
         "observation.state": np.asarray(state, dtype=np.float32),
         "action": np.asarray([action[name] for name in names], dtype=np.float32),
         "elapsed_seconds": np.float32(frame["elapsed"]),
@@ -43,6 +36,7 @@ def sample(frame, names):
     }
 
 
+RIG = ("front_left", "front_bottom", "front_right", "wrist_left", "wrist_right")
 FPS = 30
 BATCH_SIZE = 64
 
@@ -50,12 +44,19 @@ BATCH_SIZE = 64
 def read_frames(stream):
     while line := stream.readline():
         frame = json.loads(line)
-        size = frame["bytes"]
-        if not 0 < size <= 90000:
-            raise ValueError("Unexpected camera frame size")
-        frame["jpeg"] = stream.read(size)
-        if len(frame["jpeg"]) != size:
-            raise ValueError("Truncated camera frame")
+        sizes = frame["bytes"]
+        robot = isinstance(sizes, list)
+        if robot and len(sizes) != 5:
+            raise ValueError("Incomplete camera set")
+        images = []
+        for size in sizes if robot else [sizes]:
+            if not isinstance(size, int) or not 0 < size <= (1048576 if robot else 90000):
+                raise ValueError("Unexpected camera frame size")
+            data = stream.read(size)
+            if len(data) != size:
+                raise ValueError("Truncated camera frame")
+            images.append(data)
+        frame["jpeg"] = images if robot else images[0]
         yield frame
 
 
@@ -74,12 +75,20 @@ def write_episode(frames, root):
         raise ValueError("Empty episode")
     names = sorted(first_frame["state"])
     vector = {"dtype": "float32", "shape": (len(names),), "names": names}
-    camera = "observation.images.operator"
+    robot = isinstance(first_frame["jpeg"], list)
+    views = RIG if robot else ("operator",)
+    cameras = ["observation.images." + v for v in views]
+    width, height = (320, 240) if robot else (480, 360)
     features = {"observation.state": vector, "action": vector,
                 "elapsed_seconds": {"dtype": "float32", "shape": (1,), "names": ["seconds"]},
-                "feedback_age_seconds": {"dtype": "float32", "shape": (1,), "names": ["seconds"]},
-                camera: {"dtype": "image", "shape": (360, 480, 3),
-                         "names": ["height", "width", "channels"]}}
+                "feedback_age_seconds": {"dtype": "float32", "shape": (1,), "names": ["seconds"]}}
+    for view, camera in zip(views, cameras):
+        features[camera] = {"dtype": "image", "shape": (height, width, 3),
+                            "names": ["height", "width", "channels"]}
+        if robot:
+            features["capture_ms." + view] = {"dtype": "int64", "shape": [1], "names": None}
+    skews = []
+    previous = None
     path = "chunk-{chunk_index:03d}/file-{file_index:03d}.parquet"
     first = path.format(chunk_index=0, file_index=0)
     meta = root / "meta"
@@ -88,11 +97,11 @@ def write_episode(frames, root):
     (meta / "episodes" / first).parent.mkdir(parents=True)
     for key in ("index", "frame_index", "task_index", "episode_index", "timestamp"):
         features[key] = {"dtype": "float32" if key == "timestamp" else "int64", "shape": [1], "names": None}
-    schema = {camera: {"_type": "Image"}}
-    types = {camera: pa.struct([("bytes", pa.binary()), ("path", pa.string())])}
+    schema = {c: {"_type": "Image"} for c in cameras}
+    types = {c: pa.struct([("bytes", pa.binary()), ("path", pa.string())]) for c in cameras}
     columns = {}
     for key, feature in features.items():
-        if key == camera:
+        if key in cameras:
             continue
         dtype = feature["dtype"]
         scalar = {"_type": "Value", "dtype": dtype}
@@ -106,8 +115,9 @@ def write_episode(frames, root):
     arrow_schema = pa.schema(types, metadata={"huggingface": json.dumps({"info": {"features": schema}})})
     # Keep only a row group of JPEG bytes in RAM. Numeric samples stay small
     # and retain the same episode statistics as a single-table export.
-    minimum, maximum = np.ones(3), np.zeros(3)
-    sums, squares = np.zeros(3), np.zeros(3)
+    shape = (len(cameras), 3)
+    minimum, maximum = np.ones(shape), np.zeros(shape)
+    sums, squares = np.zeros(shape), np.zeros(shape)
     batch = []
     with pq.ParquetWriter(root / "data" / first, arrow_schema, compression="snappy") as writer:
         for index, frame in enumerate(chain((first_frame,), frames)):
@@ -118,14 +128,30 @@ def write_episode(frames, root):
             if index and elapsed <= columns["timestamp"][-1]:
                 raise ValueError("Non-monotonic camera time")
             row.update(index=index, frame_index=index, episode_index=0, task_index=0, timestamp=elapsed)
-            pixels = row[camera][::4, ::4].reshape(-1, 3).astype(np.float64) / 255
-            minimum = np.minimum(minimum, pixels.min(axis=0))
-            maximum = np.maximum(maximum, pixels.max(axis=0))
-            sums += pixels.mean(axis=0)
-            squares += (pixels * pixels).mean(axis=0)
+            images = frame["jpeg"] if robot else [frame["jpeg"]]
+            if robot:
+                stamps = frame["captured_ms"]
+                if (len(stamps) != 5 or len(images) != 5 or max(stamps) - min(stamps) > 30
+                        or any(type(t) is not int or t < 0 for t in stamps)
+                        or (previous and any(t <= old for t, old in zip(stamps, previous)))):
+                    raise ValueError("Invalid camera synchronization")
+                previous = stamps
+                skews.append(max(stamps) - min(stamps))
+                row.update({"capture_ms." + v: t for v, t in zip(views, stamps)})
+            for i, (camera, data) in enumerate(zip(cameras, images)):
+                with Image.open(io.BytesIO(data)) as image:
+                    if image.format != "JPEG" or image.size != (width, height):
+                        raise ValueError("Unexpected camera dimensions or codec")
+                    image.draft("RGB", (width // 4, height // 4))
+                    pixels = np.asarray(image.convert("RGB")).reshape(-1, 3).astype(np.float64) / 255
+                minimum[i] = np.minimum(minimum[i], pixels.min(axis=0))
+                maximum[i] = np.maximum(maximum[i], pixels.max(axis=0))
+                sums[i] += pixels.mean(axis=0)
+                squares[i] += (pixels * pixels).mean(axis=0)
+                row[camera] = {"bytes": data, "path": None}
             for key, column in columns.items():
                 column.append(row[key])
-            batch.append({**{key: row[key] for key in columns}, camera: {"bytes": row["jpeg"], "path": None}})
+            batch.append({key: row[key] for key in features})
             if len(batch) == BATCH_SIZE:
                 writer.write_table(pa.Table.from_pylist(batch, schema=arrow_schema))
                 batch.clear()
@@ -135,11 +161,13 @@ def write_episode(frames, root):
     count = len(columns["index"])
     task = row["task"]
     mean = sums / count
-    stats = {camera: {key: value.reshape(3, 1, 1).tolist() for key, value in {
-        "min": minimum, "max": maximum, "mean": mean,
-        "std": np.sqrt(np.maximum(0, squares / count - mean ** 2)),
-    }.items()}}
-    stats[camera]["count"] = [count]
+    stats = {}
+    for i, camera in enumerate(cameras):
+        stats[camera] = {key: value[i].reshape(3, 1, 1).tolist() for key, value in {
+            "min": minimum, "max": maximum, "mean": mean,
+            "std": np.sqrt(np.maximum(0, squares / count - mean ** 2)),
+        }.items()}
+        stats[camera]["count"] = [count]
     for key, values in columns.items():
         data = np.asarray(values)
         if not np.isfinite(data).all():
@@ -170,6 +198,8 @@ def write_episode(frames, root):
               "intervals_over_50ms": int(np.count_nonzero(gaps > 1.5 / FPS + 0.00005)),
               "max_interval_ms": float(gaps.max() * 1000) if len(gaps) else None,
               "p95_interval_ms": float(np.percentile(gaps, 95) * 1000) if len(gaps) else None}
+    if robot:
+        timing.update(max_skew_ms=max(skews), p95_skew_ms=float(np.percentile(skews, 95)))
     (meta / "capture_timing.json").write_text(json.dumps(timing, allow_nan=False), encoding="utf8")
     info = {"codebase_version": "v3.0", "robot_type": "sourccey", "fps": FPS,
             "total_episodes": 1, "total_tasks": 1, "total_frames": count,

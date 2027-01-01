@@ -6,19 +6,15 @@ use super::{
 };
 use crate::services::directory::directory_service::DirectoryService;
 use serde_json::{json, Value};
-use std::{
-    process::Stdio,
-    time::{Duration, Instant},
-};
-use tokio::{
-    process::Command,
-    sync::{oneshot, Mutex},
-};
+use std::time::{Duration, Instant};
+use tokio::sync::{oneshot, Mutex};
 
 const SPEED: f64 = 0.1;
 const GAP: Duration = Duration::from_millis(800);
 const MAX_AGE: Duration = Duration::from_secs(4);
 mod recording;
+mod export;
+mod video;
 use recording::Recording;
 type Result<T> = std::result::Result<T, String>;
 
@@ -57,7 +53,7 @@ impl State {
         let active = self.session.as_ref().filter(|s| s.id == id);
         json!({"model":astra::MODEL,"connected":self.agent.is_some(),"armed":active.is_some(),"awaitingAgent":active.is_some_and(|s|!s.running),"recordOnStart":active.is_some_and(|s|s.recording.is_some()),
         "running":active.is_some_and(|s|s.running),"recording":active.is_some_and(|s|s.running && s.recording.is_some()),
-        "frames":active.map_or(0,|s|s.recording.as_ref().map_or(0, |r| r.count)),"action":active.map(|s|&s.last_action),
+        "robotCameras":active.is_some_and(|s|s.recording.as_ref().is_some_and(|r|r.robot)), "frames":active.map_or(0,|s|s.recording.as_ref().map_or(0, Recording::count)),"action":active.map(|s|&s.last_action),
         "saving":self.saving,"message":self.outcome.as_ref().filter(|(robot,_)|robot==id).map(|(_,msg)|msg)})
     }
     fn finish(&mut self, reason: &str) {
@@ -66,7 +62,7 @@ impl State {
         };
         let id = session.id;
         self.outcome = Some((id.clone(), reason.into()));
-        let Some(recording) = session.recording.filter(|r| r.count > 0) else {
+        let Some(recording) = session.recording.filter(|r| r.count() > 0) else {
             return;
         };
         self.saving = true;
@@ -88,67 +84,23 @@ impl State {
 }
 
 async fn save(recording: Recording) -> Result<String> {
+    let video = recording.video;
     let file = recording.finish().await?;
     let name = format!("camera-{}", uuid::Uuid::new_v4());
     let root = DirectoryService::dataset_cache_dir()?
         .join("vulcan-studio")
         .join(&name);
     // Publish only complete episodes to dataset discovery.
-    let staging = root
-        .parent()
-        .unwrap()
-        .with_file_name("vulcan-recording")
-        .join(format!(".{name}.partial"));
-    let app = execution::app()?;
-    let uv = tauri::async_runtime::spawn_blocking(move || {
-        crate::services::setup::local_setup_service::LocalSetupService::resolve_uv_binary(&app)
-    })
-    .await
-    .map_err(|_| "Could not locate uv.")??;
-    let mut cmd = Command::new(uv);
-    cmd.args([
-        "run",
-        "--no-project",
-        "--isolated",
-        "--python",
-        "3.12",
-        "--with",
-        "numpy>=2,<3",
-        "--with",
-        "pillow>=11,<13",
-        "--with",
-        "pyarrow>=20,<25",
-        "python",
-    ]);
-    cmd.args([
-        "-B",
-        "-c",
-        include_str!("../../../scripts/robot_bridge/camera_dataset.py"),
-    ])
-    .arg(&staging)
-    .stdin(Stdio::from(file))
-    .stdout(Stdio::null())
-    .stderr(Stdio::null())
-    .kill_on_drop(true);
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
-    let mut child = cmd
-        .spawn()
-        .map_err(|_| "Could not start the dataset exporter.")?;
-    let status = tokio::time::timeout(Duration::from_secs(180), async {
-        child
-            .wait()
-            .await
-            .map_err(|_| "Could not finish the recording.")
-    })
-    .await
-    .map_err(|_| "Dataset export timed out.")??;
-    if !status.success() {
-        return Err("Check dataset dependencies, robot feedback and disk space.".into());
-    }
-    std::fs::create_dir_all(root.parent().unwrap())
-        .map_err(|_| "Could not open the dataset folder.")?;
-    std::fs::rename(&staging, &root).map_err(|_| "Could not publish the finished episode.")?;
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let scratch = root.parent().unwrap().with_file_name("vulcan-recording");
+        std::fs::create_dir_all(&scratch).map_err(|_| "Could not open recording folder.")?;
+        let stage = tempfile::tempdir_in(scratch).map_err(|_| "Could not stage recording.")?;
+        let episode = stage.path().join("episode");
+        export::export(file, &episode, video).map_err(|e| format!("Dataset export failed. {e}"))?;
+        std::fs::create_dir_all(root.parent().unwrap()).map_err(|_| "Could not open dataset folder.")?;
+        std::fs::rename(episode, root).map_err(|_| "Could not publish the finished episode.")?;
+        Ok(())
+    }).await.map_err(|_| "Dataset writer interrupted.")??;
     Ok(format!("vulcan-studio/{name}"))
 }
 
@@ -301,6 +253,9 @@ impl Session {
         self.last = now;
         if !self.running {
             return Ok(());
+        }
+        if let Some(recording) = &mut self.recording {
+            recording.maintain(&self.ip)?;
         }
         let jpeg = body["jpeg"]
             .as_str()
@@ -473,7 +428,12 @@ pub async fn native(token: &str, action: &str, body: &Value) -> Result<Value> {
             last: now,
             gestures: gestures.into(),
             running: body["delegate"] != true,
-            recording: recording.then(|| Recording::new(&connection)),
+            recording: recording.then(|| {
+                let mut recorder = Recording::new(&connection);
+                recorder.video = body["hardwareVideo"] == true;
+                recorder.robot = body["robotCameras"] == true;
+                recorder
+            }),
             pending: None,
             last_action: "hold".into(),
         });

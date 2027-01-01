@@ -268,11 +268,38 @@ Studio stores settings, robot configuration and model downloads under
 
 ### Local datasets
 
-On first export, uv may need network access to prepare NumPy, Pillow and
-PyArrow. Studio writes one local
+The desktop Rust writer exports offline in groups of 32 rows. Studio writes one local
 LeRobot v3 episode under `~/.cache/huggingface/lerobot/vulcan-studio/camera-*`.
-Studio targets 30 FPS for the operator camera independently of the 4 Hz
-gesture loop. This episode does not include the robot's camera feeds.
+Studio targets 30 FPS independently of the 4 Hz gesture loop. The default
+source is the operator webcam. To record all five robot cameras instead, use
+**Teleoperator → AI gestures → Record locally → Use five robot cameras**.
+The local webcam still supplies gestures. The five robot views stay on the
+native LAN recording path. This option requires an active native desktop
+session, all five healthy cameras and Kiosk support for dataset streaming
+and shared motor snapshot timestamps. An unsupported session stops
+without substituting webcam samples.
+
+Recording requests original JPEGs at capture cadence. It can use more
+bandwidth than preview. Each row holds all five views, matched by host
+time with at most 30 ms between the earliest and latest capture. This is
+software alignment. Sensors are not hardware-triggered. The
+`capture_ms.<camera>` columns use the host monotonic clock. Front left
+defines the episode timeline. Incomplete sets are discarded. The timing
+report includes maximum and P95 capture skew. Studio selects the closest
+available Kiosk state snapshot within 50 ms of the group midpoint. Rows
+without a match are dropped. `motor_snapshot_ms` timestamps the host
+snapshot, which can contain cached sensor readings. `motor_skew_ms` is
+signed relative to the midpoint. Actions describe the latest gesture command.
+Under sustained congestion compatible hosts reduce the send rate toward
+15 or 10 FPS and recover in stages. Image resolution stays unchanged.
+
+**Add H.264 review videos** optionally makes one local MP4 per view after
+capture using FFmpeg and ffprobe on PATH. This requires temporary disk space
+for another JPEG copy. The complete set goes into `review/` when a supported
+hardware encoder succeeds. Check `meta/capture_timing.json` for
+`review_encoder` or JPEG-only fallback. MP4 frame numbers correspond to
+dataset rows at nominal 30 FPS. Use the original Parquet JPEGs and timestamps
+for training and gap analysis.
 Slow cameras, encoding or storage can reduce the actual rate. Studio skips
 missed frames. Both `timestamp` and `elapsed_seconds` preserve the camera
 timeline from the first recorded frame, including gaps. Tools that require

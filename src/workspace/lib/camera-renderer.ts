@@ -210,7 +210,7 @@ export function previewRenderer(canvas: HTMLCanvasElement) {
         if (!direct && !destination && typeof ImageDecoder !== "undefined" &&
             typeof VideoFrame !== "undefined" && typeof CanvasRenderingContext2D !== "undefined" &&
             typeof CanvasRenderingContext2D.prototype.isContextLost === "function") {
-          direct = canvas.getContext("2d", {alpha:false, willReadFrequently:false});
+          direct = canvas.getContext("2d", {alpha:false, willReadFrequently:false, desynchronized:true});
         }
         if (direct) {
           if (direct.isContextLost()) return coded ? "retry" : "fallback";

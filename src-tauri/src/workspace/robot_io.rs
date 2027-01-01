@@ -236,6 +236,24 @@ fn routes() -> &'static std::sync::Mutex<HashMap<std::net::Ipv4Addr, Route>> {
 }
 
 // Read the native cache without a worker request or touching the control channel.
+pub(super) fn subscribe_dataset(
+    ip: &str,
+    epoch: &str,
+    sender: tokio::sync::mpsc::Sender<super::native_camera::Capture>,
+) -> Result<super::native_camera::Lease, String> {
+    let ip = ip.parse::<std::net::Ipv4Addr>().map_err(|_| "Invalid recording target.")?;
+    let Some(Route::Native(session)) = routes().lock().unwrap().get(&ip).cloned() else {
+        return Err("Recording needs a native LAN session.".into());
+    };
+    session.subscribe_dataset(epoch, sender)
+}
+
+pub(super) fn recording_feedback(ip: &str, epoch: &str, target: u64) -> Result<Option<(u64, Value, f64)>, String> {
+    let ip = ip.parse::<std::net::Ipv4Addr>().map_err(|_| "Invalid robot address.")?;
+    let Some(Route::Native(session)) = routes().lock().unwrap().get(&ip).cloned() else { return Err("Lost recording session.".into()) };
+    session.recording_feedback(epoch, target)
+}
+
 pub(super) fn recording_status(ip: &str) -> Option<Value> {
     let ip = ip.parse::<std::net::Ipv4Addr>().ok()?;
     let Route::Native(session) = routes().lock().unwrap().get(&ip).cloned()? else { return None };

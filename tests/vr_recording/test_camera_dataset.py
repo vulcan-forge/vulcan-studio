@@ -14,6 +14,35 @@ from scripts.robot_bridge.camera_dataset import save
 
 
 class CameraEpisode(unittest.TestCase):
+    def test_synchronized_robot_capture(self):
+        from scripts.robot_bridge.camera_dataset import read_frames, RIG
+        payloads = []
+        for i in range(5):
+            buf = io.BytesIO()
+            Image.new("RGB", (320, 240), (i * 40, 120, 100)).save(buf, format="JPEG")
+            payloads.append(buf.getvalue())
+        stream = io.BytesIO()
+        for ms in (0, 33, 100):
+            header = dict(bytes=list(map(len, payloads)), state={"x.vel": 0.0}, elapsed=ms / 1000,
+                          age=.02, sent={}, speed=0., captured_ms=[1000 + ms + i * 5 for i in range(5)])
+            stream.write(json.dumps(header).encode() + b"\n" + b"".join(payloads))
+        stream.seek(0)
+        frames = list(read_frames(stream))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "robot"
+            save(frames, root)
+            table = pq.read_table(next((root / "data").rglob("*.parquet")))
+            self.assertEqual(table.num_rows, 3)
+            for i, view in enumerate(RIG):
+                self.assertEqual(table["observation.images." + view][1].as_py()["bytes"], payloads[i])
+                self.assertEqual(table["capture_ms." + view][1].as_py(), 1033 + i * 5)
+            timing = json.loads((root / "meta/capture_timing.json").read_text())
+            self.assertEqual(timing["max_skew_ms"], 20)
+            self.assertEqual(timing["intervals_over_50ms"], 1)
+            frames[1]["captured_ms"][-1] += 11
+            with self.assertRaises(ValueError):
+                save(frames, Path(directory) / "invalid")
+
     def test_round_trip(self):
         buffer = io.BytesIO()
         Image.new("RGB", (480, 360), "blue").save(buffer, format="JPEG")

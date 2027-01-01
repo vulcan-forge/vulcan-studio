@@ -21,6 +21,55 @@ fn fixture() -> Arc<Link> {
     link
 }
 
+#[tokio::test]
+async fn recording_lease_is_capability_and_epoch_bound() {
+    let hub = Hub::default();
+    let link = fixture();
+    let ip = Ipv4Addr::new(192, 168, 1, 2);
+    hub.0.lock().unwrap().insert(ip, link.clone());
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    assert!(hub.subscribe(ip, &link.epoch, tx.clone()).is_err());
+    link.state.lock().unwrap().supports_dataset = true;
+    assert!(hub.subscribe(ip, "wrong", tx.clone()).is_err());
+    assert!(hub
+        .subscribe(Ipv4Addr::LOCALHOST, &link.epoch, tx.clone())
+        .is_err());
+    let lease = hub.subscribe(ip, &link.epoch, tx.clone()).unwrap();
+    assert!(hub.subscribe(ip, &link.epoch, tx).is_err());
+    assert_eq!(link.rates().as_deref(), Some("dataset"));
+    let mut args = request(NAMES[0]);
+    args["afterSample"] = json!(100);
+    link.publish(0, 133, Instant::now(), 0., false, vec![1]);
+    let next = link.read(&args);
+    tokio::pin!(next);
+    assert!(tokio::time::timeout(Duration::from_millis(8), &mut next)
+        .await
+        .is_err());
+    link.publish(0, 199, Instant::now(), 0., false, vec![2]);
+    assert_eq!(unpack(next.await.unwrap()).1, vec![2]);
+    link.state.lock().unwrap().feeds[0].demand = None;
+    drop(lease);
+    assert_eq!(link.rates().as_deref(), Some("-"));
+    link.close();
+}
+
+#[tokio::test]
+async fn advancing_preview_transfers_exclusive_jpeg_without_copy() {
+    let link = fixture();
+    let mut bytes = Vec::with_capacity(4096);
+    bytes.extend_from_slice(&[255, 216, 1, 255, 217]);
+    let pointer = bytes.as_ptr() as usize;
+    link.publish(0, 10, Instant::now(), 0., true, bytes);
+    let mut args = request(NAMES[0]);
+    args["afterSample"] = json!(9);
+    let Some(Payload::Preview(data)) = link.read(&args).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(data.as_ptr() as usize, pointer);
+    assert_eq!(&data[..5], &[255, 216, 1, 255, 217]);
+    link.close();
+}
+
 fn request(name: &str) -> Value {
     json!({"ipAddress":"192.168.1.2","deviceId":"test-01","binary":true,"camera":name,"ifFrameId":"initial","targetFps":12})
 }
@@ -158,6 +207,16 @@ async fn unconfirmed_native_port_failure_allows_epoch_checked_legacy_fallback() 
 #[tokio::test]
 #[ignore = "set KIOSK_CAMERA_FIXTURE to the compiled Kiosk camera_fixture test executable"]
 async fn kiosk_native_camera_loopback() {
+    camera_loopback(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires KIOSK_CAMERA_FIXTURE from Kiosk"]
+async fn kiosk_native_dataset_loopback() {
+    camera_loopback(true).await;
+}
+
+async fn camera_loopback(dataset: bool) {
     use tokio::io::{AsyncBufReadExt, BufReader};
     let mut command =
         tokio::process::Command::new(std::env::var_os("KIOSK_CAMERA_FIXTURE").unwrap());
@@ -198,6 +257,38 @@ async fn kiosk_native_camera_loopback() {
         .feeds
         .iter()
         .all(|f| f.latest.is_none()));
+    if dataset {
+        let hub = Hub::default();
+        let ip = Ipv4Addr::new(192, 168, 1, 2);
+        hub.0.lock().unwrap().insert(ip, link.clone());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(25);
+        let lease = hub.subscribe(ip, &link.epoch, tx).unwrap();
+        let mut counts = [0usize; 5];
+        let mut last = [0u64; 5];
+        let begin = Instant::now();
+        while begin.elapsed() < Duration::from_secs(2) {
+            let (i, stamp, jpeg) = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                stamp > last[i] && jpeg.starts_with(&[255, 216]) && jpeg.ends_with(&[255, 217])
+            );
+            last[i] = stamp;
+            counts[i] += 1;
+        }
+        println!(
+            "Full JPEG deliveries per camera over {:?}: {:?}",
+            begin.elapsed(),
+            counts
+        );
+        assert!(counts.iter().all(|&n| n > 32));
+        drop(lease);
+        assert_eq!(link.rates().as_deref(), Some("-"));
+        link.close();
+        assert!(child.wait().await.unwrap().success());
+        return;
+    }
     let mut readers = tokio::task::JoinSet::new();
     for name in NAMES {
         let link = link.clone();

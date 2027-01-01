@@ -40,6 +40,7 @@ fn wall() -> f64 {
 
 struct Live {
     control: Arc<Control>,
+    history: std::collections::VecDeque<(u64, Arc<Sample>)>,
     sample: Arc<Sample>,
     epoch: String,
     received: u64,
@@ -142,6 +143,40 @@ impl Session {
         self.link.motion_epoch(part)
     }
 
+    pub(super) fn subscribe_dataset(
+        &self,
+        epoch: &str,
+        sender: tokio::sync::mpsc::Sender<super::native_camera::Capture>,
+    ) -> std::result::Result<super::native_camera::Lease, String> {
+        {
+            let state = self.link.state.lock().unwrap();
+            let live = state.live.as_ref().ok_or(CHANGED)?;
+            if live.epoch != epoch || live.sample.observation["telemetry"]["motor_snapshot_ms"].as_u64().is_none() {
+                return Err("Five-camera recording requires shared motor timestamps from Kiosk.".into());
+            }
+        }
+        self.link.cameras.subscribe(self.link.ip, epoch, sender)
+    }
+
+    pub fn recording_feedback(&self, epoch: &str, target: u64) -> Result<Option<(u64, Value, f64)>> {
+        let (stamp, sample) = {
+            let state = self.link.state.lock().unwrap();
+            let live = state.live.as_ref().ok_or(CHANGED)?;
+            let t = &live.sample.observation["telemetry"];
+            let owner = &t["control"]["owner"];
+            if live.epoch != epoch || live.sample.at.elapsed() >= FRESH
+                || !live.control.ready() || live.control.lost()
+                || t["control"]["actions_enabled"] != true || !(owner.is_null() || owner == "lan")
+                || t["capabilities"]["command_expiry"] != true || t["capabilities"]["stop_motion"] != true {
+                return Err(CHANGED.into());
+            }
+            let Some(pair) = live.history.iter().rev().filter(|(ms,s)| ms.abs_diff(target) <= 50 && s.at.elapsed() < FRESH)
+                .min_by_key(|(ms,_)| ms.abs_diff(target)) else { return Ok(None) };
+            pair.clone()
+        };
+        Ok(Some((stamp, sample.observation["state"].clone(), sample.at.elapsed().as_secs_f64())))
+    }
+
     pub fn status(&self, compact: bool) -> Value {
         self.link.status(compact)
     }
@@ -185,6 +220,7 @@ impl Link {
                 if ready {
                     return Ok(Live {
                         control,
+                        history: Default::default(),
                         sample: Arc::new(sample),
                         epoch,
                         received: 1,
@@ -287,6 +323,16 @@ impl Link {
             }
             live.control.observe(&sample.observation, sample.at);
             live.sample = Arc::new(sample);
+            let t = &live.sample.observation["telemetry"];
+            if let Some(ms) = t["motor_snapshot_ms"].as_u64().filter(|_| t["native_camera_active"] == true) {
+                if live.history.back().is_some_and(|(last,_)| *last > ms) {
+                    live.history.clear();
+                }
+                if live.history.len() == 12 { live.history.pop_front(); }
+                live.history.push_back((ms, live.sample.clone()));
+            } else {
+                live.history.clear();
+            }
             live.received += 1;
             self.camera_report(live);
         }

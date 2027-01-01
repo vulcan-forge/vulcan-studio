@@ -10,6 +10,7 @@ type Status = {
     armed: boolean;
     running: boolean;
     recording: boolean;
+    robotCameras?: boolean;
     frames: number;
     action: string | null;
     saving: boolean;
@@ -74,6 +75,8 @@ export function Teleoperator({
     const [preview, setPreview] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
+    const [hardwareVideo, setHardwareVideo] = useState(false);
+    const [robotCameras, setRobotCameras] = useState(false);
     const [record, setRecord] = useState(false);
     const [gestures, setGestures] = useState(defaults);
     const [delegate, setDelegate] = useState(false);
@@ -188,7 +191,7 @@ export function Teleoperator({
     useEffect(() => {
         const video = feed.current;
         const ticket = nonce.current;
-        if (!gesturesMode || !status?.recording || !video || !ticket) return;
+        if (!gesturesMode || !status?.recording || status.robotCameras || !video || !ticket) return;
         const canvas = document.createElement('canvas');
         canvas.width = 480;
         canvas.height = 360;
@@ -239,7 +242,7 @@ export function Teleoperator({
             cancelled = true;
             video.cancelVideoFrameCallback(handle);
         };
-    }, [gesturesMode, status?.recording, stop]);
+    }, [gesturesMode, status?.recording, status?.robotCameras, stop]);
 
     async function openCamera() {
         stop(true);
@@ -291,6 +294,8 @@ export function Teleoperator({
                 nonce: ticket,
                 gestures: gestures.trim().replace(/\s+/g, ' '),
                 record,
+                robotCameras: record && robotCameras,
+                hardwareVideo: record && hardwareVideo,
                 delegate,
             });
             if (ticket !== nonce.current) {
@@ -446,6 +451,16 @@ export function Teleoperator({
                                 />{' '}
                                 Record locally · LeRobot v3
                             </label>
+                            {record && <label>
+                                <input type="checkbox" checked={hardwareVideo} disabled={armed || busy}
+                                    onChange={(e) => setHardwareVideo(e.target.checked)} />{' '}
+                                Add H.264 review videos when GPU encoding is available
+                            </label>}
+                            {record && <label>
+                                <input type="checkbox" checked={robotCameras} disabled={armed || busy}
+                                    onChange={(e) => setRobotCameras(e.target.checked)} />{' '}
+                                Use five robot cameras instead of the webcam · native LAN, up to 30 FPS
+                            </label>}
                             <label>
                                 <input
                                     type="checkbox"

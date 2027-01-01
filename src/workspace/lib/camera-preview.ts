@@ -248,7 +248,7 @@ export function previewPacer() {
       // early to absorb capture jitter without polling or letting bursts
       // bypass the local byte and decode limits.
       const period = sourcePaced && !backoff
-        ? Math.max(400 / fps, 1000 / workLimit(share))
+        ? Math.max((pinned ? 200 : 400) / fps, 1000 / workLimit(share))
         : 1000 / fps;
       return Math.max(1, Math.ceil(period - elapsedMs));
     },

@@ -147,8 +147,8 @@ test("paced native feeds wait for a new sample early but retain local work limit
     main.prioritize(true);
     for (let i=0; i<15; i++) main.delay(5, 8192, false, false, true);
     expect(main.targetFps()).toBe(12);
-    expect(main.delay(5, 8192, false, false, true) + 5).toBe(34);
-    expect(main.delay(5, 0, true, false, true) + 5).toBe(34);
+    expect(main.delay(5, 8192, false, false, true) + 5).toBe(17);
+    expect(main.delay(5, 0, true, false, true) + 5).toBe(17);
     expect(main.delay(5, 8192, false, false) + 5).toBe(84);
     expect(main.delay(5, 512*1024, false, false, true) + 5).toBeGreaterThanOrEqual(167);
     expect(main.delay(150, 8192, false, false, true) + 150).toBeGreaterThanOrEqual(250);

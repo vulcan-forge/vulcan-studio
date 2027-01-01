@@ -156,7 +156,48 @@ struct Link {
     wake: Notify,
 }
 
+pub(super) type Capture = (usize, u64, Arc<Vec<u8>>);
+pub(super) struct Lease(Arc<Link>);
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().dataset.take();
+        self.0.wake.notify_one();
+    }
+}
+impl Hub {
+    pub(super) fn subscribe(
+        &self,
+        ip: Ipv4Addr,
+        epoch: &str,
+        sender: tokio::sync::mpsc::Sender<Capture>,
+    ) -> Result<Lease, String> {
+        let link = self.0.lock().unwrap().get(&ip).cloned().ok_or(CHANGED)?;
+        let mut state = link.state.lock().unwrap();
+        if link.epoch != epoch
+            || !state.live()
+            || !state.active
+            || state.task.is_none()
+            || state.feeds.iter().any(|f| !f.healthy)
+        {
+            return Err(CHANGED.into());
+        }
+        if !state.supports_dataset {
+            return Err("Five-camera recording requires a compatible Kiosk release.".into());
+        }
+        if state.dataset.is_some() {
+            return Err("Camera recording already active.".into());
+        }
+        state.dataset = Some(sender);
+        drop(state);
+        link.wake.notify_one();
+        Ok(Lease(link))
+    }
+}
+
 struct State {
+    supports_dataset: bool,
+    dataset_pacing: bool,
+    dataset: Option<tokio::sync::mpsc::Sender<Capture>>,
     closed: bool,
     active: bool,
     until: Instant,
@@ -171,7 +212,53 @@ enum Body {
     Repeat(u64),
 }
 
+#[derive(Default)]
+struct Cadence {
+    last: Option<Instant>,
+    period: u64,
+    stable: u8,
+}
+impl Cadence {
+    fn observe(&mut self, now: Instant) {
+        let Some(prev) = self.last.replace(now) else {
+            return;
+        };
+        let delta = now.saturating_duration_since(prev).as_millis() as u64;
+        if !(25..=350).contains(&delta) || self.period.abs_diff(delta) > self.period / 6 {
+            self.period = delta.min(350);
+            self.stable = 0;
+        } else {
+            self.period = (self.period * 3 + delta + 2) / 4;
+            self.stable = self.stable.saturating_add(1);
+        }
+    }
+    fn imminent(&self, now: Instant) -> Option<Duration> {
+        let wait = (self.last? + Duration::from_millis(self.period)).checked_duration_since(now)?;
+        (self.stable >= 3 && wait <= Duration::from_millis(5))
+            .then_some(wait + Duration::from_millis(1))
+    }
+}
+#[test]
+fn predict_only_regular_imminent_frames() {
+    let start = Instant::now();
+    let mut cadence = Cadence::default();
+    for i in 0..5 {
+        cadence.observe(start + Duration::from_millis(66 * i));
+    }
+    assert!(cadence
+        .imminent(start + Duration::from_millis(326))
+        .is_some());
+    assert!(cadence
+        .imminent(start + Duration::from_millis(340))
+        .is_none());
+    cadence.observe(start + Duration::from_millis(410));
+    assert!(cadence
+        .imminent(start + Duration::from_millis(554))
+        .is_none());
+}
+
 struct Feed {
+    cadence: Cadence,
     healthy: bool,
     demand: Option<(u8, Instant)>,
     photo_until: Option<Instant>,
@@ -208,6 +295,7 @@ impl Feed {
         self.scene = Default::default();
         self.photo_until = None;
         self.published = None;
+        self.cadence = Cadence::default();
         self.latest = None;
         self.original = None;
         self.spare = None;
@@ -223,10 +311,11 @@ impl Feed {
 impl State {
     fn feedback(&mut self, now: Instant, delay: Delay) -> bool {
         if !self.active
-            || !self
-                .feeds
-                .iter()
-                .any(|f| f.healthy && f.demand.is_some_and(|(_, until)| until > now))
+            || self.dataset.is_none()
+                && !self
+                    .feeds
+                    .iter()
+                    .any(|f| f.healthy && f.demand.is_some_and(|(_, until)| until > now))
         {
             return false;
         }
@@ -258,6 +347,9 @@ impl State {
         !self.closed && self.until > Instant::now()
     }
     fn stop(&mut self) {
+        self.dataset.take();
+        self.supports_dataset = false;
+        self.dataset_pacing = false;
         if let Some(task) = self.task.take() {
             task.abort();
         }
@@ -279,6 +371,9 @@ impl Link {
             readers: Semaphore::new(32),
             wake: Notify::new(),
             state: Mutex::new(State {
+                supports_dataset: false,
+                dataset_pacing: false,
+                dataset: None,
                 closed: false,
                 active: false,
                 until: Instant::now(),
@@ -293,6 +388,7 @@ impl Link {
                     network_fps: None,
                     scene: Default::default(),
                     published: None,
+                    cadence: Default::default(),
                     latest: None,
                     original: None,
                     spare: None,
@@ -334,6 +430,14 @@ impl Link {
         }
         let now = Instant::now();
         use std::fmt::Write;
+        if state.dataset.is_some() {
+            let lease = if state.dataset_pacing {
+                state.network.dataset()
+            } else {
+                "dataset"
+            };
+            return Some((lease.into(), None, 0, 0));
+        }
         let State { feeds, network, .. } = &mut *state;
         // Select the encoder from the original targets. Capped ties must not
         // steal the stream from the operator's highest-rate view.
@@ -547,6 +651,7 @@ impl Link {
             None
         };
         if f.published.is_none_or(|(last, _)| last < sample) {
+            f.cadence.observe(Instant::now());
             f.published = Some((sample, captured));
             if let Some(old) = f.latest.replace(frame) {
                 f.recycle(old.jpeg);
@@ -625,6 +730,24 @@ impl Link {
         if delay != 0 {
             tokio::time::sleep(Duration::from_millis(delay)).await;
         }
+        // A paced JPEG reader can trade up to 6 ms for a fresh frame.
+        // Never delay first paint, snapshots, or dependent video frames.
+        if binary && delay > 0 && args["h264"] != true {
+            changed.borrow_and_update();
+            let wait = {
+                let state = self.state.lock().unwrap();
+                let feed = &state.feeds[index];
+                feed.latest
+                    .as_ref()
+                    .filter(|v| {
+                        after.is_some_and(|last| v.sample > last) && v.previous_ms.is_none()
+                    })
+                    .and_then(|_| feed.cadence.imminent(Instant::now()))
+            };
+            if let Some(wait) = wait {
+                let _ = tokio::time::timeout(wait, changed.changed()).await;
+            }
+        }
         let deadline = tokio::time::Instant::from_std(begin + Duration::from_millis(1200));
         loop {
             changed.borrow_and_update();
@@ -641,6 +764,16 @@ impl Link {
                     };
                 }
                 let active = state.active;
+                // During recording the socket delivers every original. Keep
+                // webview reads on their own budget even when the network
+                // subscription is intentionally unpaced. The permit is based
+                // on capture time so encoder and IPC delay do not accumulate.
+                let spacing = if binary && state.dataset.is_some() {
+                    let fps = args["targetFps"].as_u64().unwrap_or(5).clamp(1, 15);
+                    (1000 / fps).saturating_sub(2)
+                } else {
+                    1
+                };
                 let analyze = binary
                     && state.feeds.iter().enumerate().any(|(i, feed)| {
                         i != index
@@ -657,17 +790,19 @@ impl Link {
                 let current = if use_latest { &f.latest } else { &f.original };
                 let frame = current.as_ref().filter(|frame| {
                     active
-                        && after.is_none_or(|last| frame.sample > last)
+                        && after.is_none_or(|last| frame.sample.saturating_sub(last) >= spacing)
                         && frame.captured.elapsed().as_secs_f64() * 1000. + frame.error_ms < 500.
                 });
-                // Only a single advancing video reader can consume a packet.
-                // JPEGs stay shared for conditional reads, photos and tools.
+                // A single advancing reader can take an exclusive preview buffer.
+                // Keep originals for references, photos and tools.
                 let frame = if after.is_some()
                     && use_latest
                     && f.signal.receiver_count() == 1
-                    && frame
-                        .is_some_and(|v| v.previous_ms.is_some() && Arc::strong_count(&v.jpeg) == 1)
-                {
+                    && frame.is_some_and(|v| {
+                        (v.previous_ms.is_some()
+                            || f.original.as_ref().is_none_or(|o| o.sample != v.sample))
+                            && Arc::strong_count(&v.jpeg) == 1
+                    }) {
                     f.latest.take()
                 } else {
                     frame.cloned()

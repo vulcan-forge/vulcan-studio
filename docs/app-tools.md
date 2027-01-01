@@ -81,7 +81,7 @@ The following tools take `{"robot_id":"<connected LAN robot id>"}`.
 | Tool | Access | Effect |
 | --- | --- | --- |
 | `get_camera_teleop` | Read | Returns model, connection, awaitingAgent, recording choice, running state, last action, frame count and save status. |
-| `start_camera_teleop` | Control | Consumes the local grant and starts inference on new camera frames. If the operator opted in, Studio also records fresh operator frames locally at up to 30 FPS. Agents cannot inject frames or change the recording choice. |
+| `start_camera_teleop` | Control | Consumes the local grant and starts inference on new camera frames. If the operator opted in, Studio records the selected webcam or the five robot cameras locally at up to 30 FPS. The status field `robotCameras` indicates the five-camera option. Agents cannot inject frames or change the recording choice. |
 | `stop_camera_teleop` | Control | Disarms, cancels pending predictions and starts local export when recording. Poll until saving is false. |
 
 The desktop uses only `gpt-6.3-astra` for camera predictions. An agent can
