@@ -1,4 +1,5 @@
 import { Activity, Camera, Cpu, Bot } from "lucide-react";
+import type { Robot } from "../lib/protocol";
 
 type Reading = { connected?: boolean; healthy?: boolean; age_s?: number };
 type Sample = {
@@ -15,13 +16,24 @@ export const cameraKeys = ["front_left", "front_bottom", "front_right", "wrist_l
 const joints = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"];
 const title = (key: string) => key.charAt(0).toUpperCase() + key.slice(1).replaceAll("_", " ");
 
-export function robotIdentity(robot?: { name: string; model: string; ipAddress?: string; kioskVersion?: string },
+type IdentitySource = Pick<Robot, "name" | "model" | "ipAddress" | "bridgeId" | "kioskVersion" | "hostVersion">;
+
+function cleanVersion(value?: string) {
+  return typeof value === "string" && /^v?\d+\.\d+\.\d+(?:[-+][a-z0-9.+-]+)?$/i.test(value)
+    ? value.replace(/^v/i, "") : undefined;
+}
+
+export function robotIdentity(robot?: IdentitySource,
   host?: { address: string; version?: string }) {
   const parts = robot?.name.split(/\s+·\s+/) || [];
   const ip = host?.address || robot?.ipAddress || parts.find(v => /^\d+(?:\.\d+){3}$/.test(v));
-  const version = host?.version || robot?.kioskVersion || parts.find(v => /^v\d+\./.test(v));
+  // Older Studio LAN rows kept the UDP field name even though the host
+  // advertises its own binary version. A paired station can report Kiosk separately.
+  const legacyLan = robot?.bridgeId === "desktop-lan" && !robot.hostVersion;
+  const hostVersion = cleanVersion(host?.version ?? robot?.hostVersion ?? (legacyLan ? robot?.kioskVersion : undefined));
+  const kioskVersion = cleanVersion((legacyLan ? undefined : robot?.kioskVersion) ?? parts.find(v => /^v\d+\./.test(v)));
   const name = parts.find(v => v !== ip && !/^v\d+\./.test(v)) || robot?.model || "Sourccey";
-  return { name: name === "sourccey" ? "Sourccey" : name, ip, version: version?.replace(/^v/i, "") };
+  return { name: name === "sourccey" ? "Sourccey" : name, ip, hostVersion, kioskVersion };
 }
 
 // Keep the canonical spelling in transcripts. The robot's speech engine
@@ -30,12 +42,19 @@ export function speakerText(text:string){
   return text.replace(/\bSourccey\b/gi,"Source-ee");
 }
 
+export function DiscoveryIdentity({ robot }: { robot: IdentitySource }) {
+  const info = robotIdentity(robot);
+  const details = [info.ip, info.hostVersion && "Host v" + info.hostVersion,
+    info.kioskVersion && "Kiosk v" + info.kioskVersion].filter(Boolean);
+  return <strong className="discovery-name">{info.name}<small>{details.join(" · ")}</small></strong>;
+}
+
 export function Identity({ info }: { info: ReturnType<typeof robotIdentity> }) {
   return <div className="station-identity">
     <strong>{info.name}</strong>
-    {info.name==="Sourccey" && <small className="robot-pronunciation" title="Pronounced Source-ee">SOURCE-ee</small>}
     <span>IP <b>{info.ip || "Unavailable"}</b></span>
-    <span>Firmware Version <b>{info.version ? "v" + info.version : "Unknown"}</b></span>
+    {info.hostVersion && <span>Robot host <b>v{info.hostVersion}</b></span>}
+    {info.kioskVersion && <span>Kiosk <b>v{info.kioskVersion}</b></span>}
   </div>;
 }
 

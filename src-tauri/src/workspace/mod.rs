@@ -521,13 +521,14 @@ fn request_route(
 use crate::modules::robot::services::discovery_service::{DiscoveredLanRobotHost, LanRobotDiscoveryService};
 
 fn lan_rows(hosts: Vec<DiscoveredLanRobotHost>) -> Vec<Value> {
+    // The LAN discovery field kiosk_version contains the robot host binary version.
     hosts.into_iter().map(|host| {
                 json!({"id":host.device_id.unwrap_or_else(||format!("lan-{}",host.ip_address.replace('.',"-"))),
                     "name":host.nickname.or(host.robot_name).unwrap_or_else(||host.ip_address.clone()),
                     "model":host.robot_type.unwrap_or_else(||"Sourccey".into()),
                     "battery":null,"latency":null,"temperature":host.thermal_data.and_then(|t| t.temperature_celsius),
                     "signal":null,"readOnly":false,"bridgeId":"desktop-lan",
-                    "ipAddress":host.ip_address,"kioskVersion":host.kiosk_version,"hostRunning":host.host_running,"commandPort":host.command_port,"observationPort":host.observation_port})
+                    "ipAddress":host.ip_address,"hostVersion":host.kiosk_version,"hostRunning":host.host_running,"commandPort":host.command_port,"observationPort":host.observation_port})
             }).collect()
 }
 

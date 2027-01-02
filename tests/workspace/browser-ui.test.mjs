@@ -141,6 +141,7 @@ await page.addInitScript(({ frame,profile }) => {
       if (command === 'workspace_info') return { binaryPreview:true, origin: 'http://127.0.0.1:9999', endpoint: 'ws://127.0.0.1:9999/ws', socketEndpoint: 'ws://127.0.0.1:9999/ws?token=test' };
       if (command === 'workspace_request') {
         if (args.area === 'robots' && args.action === 'ssh') {
+          if (args.body?.op === 'start_status') return {ok:true,data:{actionsEnabled:true}};
           if (args.body.op === 'save') state.savedSSH=true;
           if (args.body.op === 'forget') state.savedSSH=false;
           return {ok:true,data:{user:'sourccey',saved:!!state.savedSSH}};
@@ -159,6 +160,12 @@ await page.addInitScript(({ frame,profile }) => {
         }
         if (args.area === 'robots') {
           if (args.action === 'start') {
+            if (state.lanRestricted) return {ok:true,data:{accepted:true}};
+            if (state.rejectStart) return {ok:false,data:{error:"Set up SSH to start."}};
+            if (state.delayedStartup) {
+              setTimeout(()=>{state.standby=false;},2400);
+              return {ok:true,data:{accepted:true}};
+            }
             await new Promise(resolve=>setTimeout(resolve,650));
             state.standby=false;
             return {ok:false,data:{error:"SSH timed out."}};
@@ -473,8 +480,31 @@ try {
   const power=robot.locator("footer.studio-power");
   assert.equal(await robot.locator(".robot-stop").count(),1);
   await power.getByRole("button",{name:"Stop robot"}).waitFor();
-  await page.evaluate(()=>{window.__workspaceTest.standby=true;});
+  await page.evaluate(()=>{Object.assign(window.__workspaceTest,{standby:true,lanRestricted:true});});
+  await power.getByText("Actions off",{exact:true}).waitFor();
+  await power.getByRole("button",{name:"Start robot"}).click();
+  await power.getByText(/Studio has no control/).waitFor({timeout:16000});
+  assert.equal(await power.getByRole("button",{name:"Start robot"}).isDisabled(),true);
+  assert.equal(await power.getByRole("button",{name:"Stop robot"}).isEnabled(),true);
+  await page.evaluate(()=>{Object.assign(window.__workspaceTest,{lanRestricted:false,standby:false});});
+  await power.getByText("Started",{exact:true}).waitFor();
+  await page.evaluate(()=>{Object.assign(window.__workspaceTest,{standby:true,rejectStart:true});});
   await page.getByText("Robot stopped",{exact:true}).waitFor();
+  assert.equal(await power.getByRole("button",{name:"Stop robot"}).count(),0);
+  await power.getByRole("button",{name:"Start robot"}).click();
+  await power.getByText("Set up SSH to start.",{exact:true}).waitFor({timeout:4000});
+  assert.equal(await power.getByRole("button",{name:"Stop robot"}).count(),0);
+  await page.evaluate(()=>{Object.assign(window.__workspaceTest,{rejectStart:false,delayedStartup:true});});
+  await power.getByRole("button",{name:"Start robot"}).click();
+  await power.getByText(/Checking robot status/).waitFor();
+  await page.waitForTimeout(1650);
+  assert.equal(await power.getByRole("button",{name:"Start robot"}).isDisabled(),true);
+  assert.equal(await power.getByRole("button",{name:"Stop robot"}).isEnabled(),true);
+  await power.getByText("Started",{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.__workspaceTest.calls.filter(c=>c.args?.action==="start").length),3);
+  await page.evaluate(()=>{Object.assign(window.__workspaceTest,{standby:true,delayedStartup:false});});
+  await power.getByText("Actions off",{exact:true}).waitFor();
+  assert.equal(await power.getByRole("button",{name:"Stop robot"}).count(),0);
   await power.getByRole("button",{name:"Start robot"}).click();
   await power.getByText("Sending start request",{exact:true}).waitFor({timeout:3000});
   assert.equal(await power.getByRole("button",{name:"Start robot"}).getAttribute("aria-busy"),"true");

@@ -18,6 +18,7 @@ type Props = {
 
 export function StartActions({quietGap, stopStatus, robot, ip, fresh, commandsReady=true, enabled, owner, busy, refresh, stop}: Props) {
   const [pending, setPending] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
   const [message, setMessage] = useState("");
   const [seconds,setSeconds] = useState(0);
   const [checking,setChecking] = useState(false);
@@ -30,9 +31,13 @@ export function StartActions({quietGap, stopStatus, robot, ip, fresh, commandsRe
   const request = useRef({ generation: 0 });
   const startButton = useRef<HTMLButtonElement>(null);
   const running = fresh && enabled === true;
-  const available = fresh && commandsReady && enabled === false && !owner && !busy && !!ip;
+  const idle = fresh && enabled === false && !owner && !busy;
+  const available = !uncertain && idle && commandsReady && !!robot && !!ip && !stopStatus;
+  // Keep Stop within reach during startup and whenever the robot state is uncertain.
+  const showStop = !!robot && (!idle || pending || uncertain || !!stopStatus);
 
-  if (running && (pending || message)) {
+  if (running && (pending || message || uncertain)) {
+    setUncertain(false);
     setPending(false);
     setMessage("");
   }
@@ -76,33 +81,57 @@ export function StartActions({quietGap, stopStatus, robot, ip, fresh, commandsRe
     }
     if (id !== request.current.generation) return;
     setChecking(true);
-    // A late or lost SSH reply does not mean that the command failed.
-    // Reconcile using observations only. Never repeat a motor command.
-    for (let attempt = 0; attempt < 3 && id === request.current.generation; attempt++) {
+    // SSH can finish before the host publishes its new state. Keep the Start
+    // button locked while waiting for telemetry. Never replay a motor command.
+    const deadline = performance.now() + (failure ? 1_500 : 10_000);
+    while (id === request.current.generation && performance.now() < deadline) {
       await refresh().catch(() => {});
-      await new Promise(resolve => setTimeout(resolve, 450));
+      if (id !== request.current.generation) return;
+      await new Promise(resolve => setTimeout(resolve, 500));
     }
-    if (id === request.current.generation) {
+    if (id !== request.current.generation) return;
+    if (failure) {
       setPending(false);
-      setMessage(failure || "Start unconfirmed. Check robot.");
+      setMessage(failure);
+      return;
     }
+    // Only a fresh LAN observation can unlock controls. A read-only SSH
+    // check distinguishes a host that stopped from a restricted LAN channel.
+    let hostEnabled: boolean | undefined;
+    try {
+      const response = await workspaceFetch("/api/robots/ssh", {
+        method: "POST", body: JSON.stringify({robot, ip, op: "start_status"}),
+      });
+      if (response.ok) hostEnabled = (await response.json()).actionsEnabled;
+    } catch { /* The acknowledged start is still unresolved. */ }
+    if (id !== request.current.generation) return;
+    setPending(false);
+    setUncertain(hostEnabled !== false);
+    setMessage(hostEnabled === true
+      ? "Robot started, but Studio has no control. Check LAN and part access on the kiosk."
+      : hostEnabled === false
+        ? "Robot stopped after Start. Check the kiosk for a fault."
+        : "Start accepted but unconfirmed. Check the kiosk before retrying.");
   };
 
   const progress = checking ? "Checking robot status" : seconds >= 5 ? "Waiting for robot" : "Sending start request";
-  const status = stopStatus || (pending && !running ? progress + (seconds ? " · " + seconds + "s" : "") : quietGap ? "Robot observations" : !fresh || !commandsReady ? "Link offline" :
-    running ? "Robot observations" : message || "Robot observations");
+  const status = stopStatus || (pending && !running ? progress + (seconds ? " · " + seconds + "s" : "")
+    : quietGap ? "Robot observations"
+    : !fresh || !commandsReady ? "Link offline"
+    : running ? "Robot observations"
+    : message || (owner ? "Another controller is active" : busy ? "Robot busy" : idle ? "Actions off" : "Waiting for robot status"));
   return <footer className="robot-panel-footer studio-power">
     <span role="status" aria-live="polite">
-      <i className={pending || !fresh || !commandsReady ? "is-starting" : "is-live"}/>
+      <i className={pending || message || !fresh || !commandsReady ? "is-starting" : "is-live"}/>
       {pending ? <span aria-label={progress}>{status}</span> : status}
     </span>
     <button type="button" ref={startButton} data-waiting={quietGap && enabled===false && !owner && !busy && !pending && !!ip} className="studio-start" aria-label="Start robot"
       aria-busy={pending} disabled={!available || pending} onClick={submit}>
       {pending ? <LoaderCircle className="studio-spin" size={15}/> : <Power size={15}/>}{!fresh && !quietGap && !pending ? "Paused" : running || (quietGap && enabled) ? "Started" : pending ? "Starting…" : "Start"}
     </button>
-    <button type="button" className="robot-stop" aria-label="Stop robot"
-      onClick={() => {request.current.generation++; setPending(false); setMessage(""); stop();}}>
+    {showStop && <button type="button" className="robot-stop" aria-label="Stop robot"
+      onClick={() => {request.current.generation++; setPending(false); setUncertain(false); setMessage(""); stop();}}>
       <Square size={12} fill="currentColor"/>Stop
-    </button>
+    </button>}
   </footer>;
 }

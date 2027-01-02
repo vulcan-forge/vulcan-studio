@@ -3954,7 +3954,6 @@ dialog.studio-history { position:fixed; inset:10px auto 10px 10px; margin:0; pad
 .permission-row input:checked:before{background:#9aebd6}
 .permission-sheet p:last-child{margin-bottom:4px}
 .permission-reset:disabled,.permission-sheet input:disabled{opacity:.5;cursor:default}
-.station-identity .robot-pronunciation{font-size:11px;color:#a7bdcd;white-space:nowrap;letter-spacing:.02em}
 .permission-dot {background:#91decb;width:6px;height:6px;border-radius:50%}
 .vision-review>div {flex-wrap:wrap}
 .vision-review button {font-size:12px}

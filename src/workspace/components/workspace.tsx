@@ -17,7 +17,7 @@ import {PermissionMenu,useSessionPermissions,useSavedPermissions} from "./agent-
 import {useAgentTools} from "./agent-tools";
 import {studioPrompt} from "./studio-tabs";
 import { effortName, modelName } from "./model-controls";
-import { robotIdentity } from "./station-overview";
+import { DiscoveryIdentity, robotIdentity } from "./station-overview";
 import { AgentLogo } from "./agent-logo";
 import { CircleUserRound, PanelRight, PanelRightClose } from "lucide-react";
 import { robotCommand } from "./robot-sections";
@@ -696,10 +696,7 @@ export function Workspace() {
                       {w.robots.map((robot) => (
                         <div className="robot-result" key={robot.id}>
                           <Bot size={18} />
-                          <strong className="discovery-name">
-                            {robotIdentity(robot).name}
-                            <small>{[robot.ipAddress, robot.kioskVersion && "v" + robot.kioskVersion].filter(Boolean).join(" · ")}</small>
-                          </strong>
+                          <DiscoveryIdentity robot={robot} />
                           <button
                             className="connect-button"
                             disabled={!!w.connecting && w.connecting!==robot.id}
