@@ -419,7 +419,7 @@ installation/restart. Generated output, Python environments, datasets, recording
 installers, and secrets must remain untracked.
 
 Run checks locally during development. The [release workflow](desktop-releases.md)
-runs only for stable version tags. Studio checks for updates automatically and
+builds numbered release candidates and publishes only stable version tags. Studio checks for updates automatically and
 shows **Review update** when one is available.
 
 ## Vulcan Plus

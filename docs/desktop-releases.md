@@ -1,11 +1,24 @@
 # Vulcan Studio releases and updates
 
+## Test a release candidate
+
+Push a new tag like `v0.1.5-rc.16` on a reviewed commit from main. Use an
+unused candidate number. This starts the same tests, four native builds,
+signing, Apple notarization and signature verification as a stable release.
+Review the exact commit before approving the macOS jobs in GitHub Actions.
+
+Download the `verified-<tag>-<attempt>` artifact from the run within 14 days.
+Actions artifacts in this public repository are accessible to signed-in users.
+Candidate runs stop after a storage dry run. They cannot run the publish job,
+change the live updater feed or create a GitHub Release. The manifests describe
+planned storage URLs. Use the bundled files for testing.
+
 ## Publish a release
 
-The [release workflow](../.github/workflows/desktop-release.yml) runs when you
-push a new stable tag of the form `vMAJOR.MINOR.PATCH`. A branch push, pull
-request, or candidate such as `v0.1.5-rc.16` starts no workflow. Test candidates
-locally. There is no manual dispatch or automatic version increment.
+The [release workflow](../.github/workflows/desktop-release.yml) publishes
+only new stable tags of the form `vMAJOR.MINOR.PATCH`. Tag the same reviewed
+commit after testing its candidate. Stable builds use the final version and
+require a fresh macOS approval.
 
 1. Check [signing and storage credentials](#required-configuration) and run the
    [local checks](studio-guide.md#checks). All platforms must be ready.

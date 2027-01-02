@@ -99,3 +99,19 @@ test('Apple credentials are scoped to the protected macOS release environment', 
     expect(build).not.toContain('secrets.APPLE_API_PRIVATE_KEY');
     expect(build).toContain('rm -f "$RUNNER_TEMP/signing.p12" "$RUNNER_TEMP/notary.p8"');
 });
+
+test('Mac updater names distinguish architectures without modifying signed bytes', () => fixture(root => {
+    const bundle = join(root, 'src-tauri/target/release/bundle');
+    fs.mkdirSync(bundle, { recursive:true });
+    fs.writeFileSync(join(root, 'src-tauri/tauri.conf.json'), JSON.stringify({ version:'1.2.3-rc.1' }));
+    for (const arch of ['arm64','x64']) {
+        const source = join(bundle, 'Vulcan Studio.app.tar.gz');
+        fs.writeFileSync(source, arch);
+        fs.writeFileSync(source + '.sig', 'signature-' + arch);
+        const directory = collect(root, 'darwin', arch);
+        const report = JSON.parse(fs.readFileSync(join(directory, 'release.json')));
+        expect(report.updater).toBe(`VulcanStudio_1.2.3-rc.1_${arch}.app.tar.gz`);
+        expect(fs.readFileSync(join(directory, report.updater), 'utf8')).toBe(arch);
+        expect(fs.readFileSync(join(directory, report.updater + '.sig'), 'utf8')).toBe('signature-' + arch);
+    }
+}));
