@@ -48,11 +48,22 @@ Configure repository secrets in `vulcan-forge/vulcan-studio`:
 
 - `TAURI_SIGNING_PRIVATE_KEY`: the existing desktop updater private key.
 - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: optional for an unencrypted key.
-- `APPLE_CERTIFICATE`: base64 Developer ID Application P12.
-- `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`.
-- `APPLE_ID`, `APPLE_PASSWORD` (app-specific password), `APPLE_TEAM_ID`.
 - `SPACES_ACCESS_KEY_ID`, `SPACES_SECRET_ACCESS_KEY`: credentials permitted to
   read/write the desktop prefix in the `sourccey` bucket, region `nyc3`.
+
+Store Apple credentials separately in the **macos-signing** GitHub environment.
+Require a trusted release reviewer and restrict deployments to release tags.
+Approve only after reviewing the exact commit, including its workflows and build scripts.
+The Windows and Linux jobs use a separate **desktop-build** environment.
+
+- `APPLE_CERTIFICATE` holds the base64-encoded Developer ID Application P12 with its private key.
+- `APPLE_CERTIFICATE_PASSWORD` unlocks it. `APPLE_SIGNING_IDENTITY` is the certificate's full common name.
+- `APPLE_API_PRIVATE_KEY` holds the base64-encoded App Store Connect team key (.p8).
+- `APPLE_API_KEY` is its key ID. `APPLE_API_ISSUER` is the team issuer ID.
+
+The macOS jobs import the identity into a temporary keychain and write the notarization
+key under the runner's temporary directory. Cleanup runs even if packaging fails.
+Never commit signing files or paste private keys into an issue or build log.
 
 `bun run release:check` checks secret names, without retrieving values. It requires
 an authenticated GitHub CLI with access to repository secret metadata.

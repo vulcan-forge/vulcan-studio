@@ -33,7 +33,21 @@ function verify() {
         console.log(`[release] Verified signed app: ${app}`);
     }
     for (const dmg of dmgs) {
-        tools.run('xcrun', ['stapler', 'validate', dmg]);
+        // The app's ticket doesn't cover the enclosing disk image.
+        try {
+            tools.run('xcrun', ['stapler', 'validate', dmg], { capture: true });
+        } catch (error) {
+            const { APPLE_API_KEY_PATH: key, APPLE_API_KEY: id, APPLE_API_ISSUER: issuer } = process.env;
+            if (!key || !id || !issuer) throw error;
+            tools.run('codesign', ['--force', '--timestamp', '--sign', process.env.APPLE_SIGNING_IDENTITY, dmg]);
+            const result = JSON.parse(tools.run('xcrun', [
+                'notarytool', 'submit', dmg, '--key', key, '--key-id', id, '--issuer', issuer,
+                '--wait', '--output-format', 'json',
+            ], { capture: true }));
+            if (result.status !== 'Accepted') tools.fail('Apple rejected disk image submission ' + result.id);
+            tools.run('xcrun', ['stapler', 'staple', dmg]);
+            tools.run('xcrun', ['stapler', 'validate', dmg]);
+        }
         console.log(`[release] Verified notarization ticket: ${dmg}`);
     }
 }
