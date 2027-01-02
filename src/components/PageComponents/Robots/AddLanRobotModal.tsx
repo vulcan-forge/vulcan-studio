@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { toast } from 'react-toastify';
 import { GeneralModal } from '@/components/Elements/Modals/GeneralModal';
 import { Spinner } from '@/components/Elements/Spinner';
@@ -21,21 +21,15 @@ const DEFAULT_DRAFT: LanRobotDraft = {
     host: '',
 };
 
-export const AddLanRobotModal = ({ existingNicknames, initialDraft, isOpen, onClose, onSuccess }: AddLanRobotModalProps) => {
-    const [draft, setDraft] = useState<LanRobotDraft>(DEFAULT_DRAFT);
+export const AddLanRobotModal = (props: AddLanRobotModalProps) => {
+    if (!props.isOpen) return null;
+    const { nickname, host } = props.initialDraft ?? {};
+    return <LanRobotForm key={JSON.stringify([nickname, host])} {...props} />;
+};
+
+const LanRobotForm = ({ existingNicknames, initialDraft, isOpen, onClose, onSuccess }: AddLanRobotModalProps) => {
+    const [draft, setDraft] = useState<LanRobotDraft>(() => ({ ...DEFAULT_DRAFT, ...initialDraft }));
     const [isSubmitting, setIsSubmitting] = useState(false);
-
-    useEffect(() => {
-        if (!isOpen) {
-            setDraft(DEFAULT_DRAFT);
-            return;
-        }
-
-        setDraft({
-            ...DEFAULT_DRAFT,
-            ...(initialDraft ?? {}),
-        });
-    }, [initialDraft, isOpen]);
 
     const validationErrors = useMemo(() => getLanRobotValidationErrors(draft, existingNicknames), [draft, existingNicknames]);
 

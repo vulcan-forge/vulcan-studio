@@ -58,9 +58,13 @@ function readArchive(key:string):Entry[]{
   }catch{return [];}
 }
 
-export function ChatHistory({w,owner,busy}:{w:Workspace;owner:string;busy:boolean}){
+type HistoryProps = {w:Workspace;owner:string;busy:boolean};
+export function ChatHistory(props:HistoryProps){
+  return <OwnerHistory key={props.owner} {...props}/>;
+}
+function OwnerHistory({w,owner,busy}:HistoryProps){
   const key=owner?"studio.chats.v1."+owner:"";
-  const [entries,setEntries]=useState<Entry[]>([]);
+  const [entries,setEntries]=useState<Entry[]>(()=>key?readArchive(key):[]);
   const [issue,setIssue]=useState(false);
   const [query,setQuery]=useState("");
   const [current,setCurrent]=useState("");
@@ -78,7 +82,6 @@ export function ChatHistory({w,owner,busy}:{w:Workspace;owner:string;busy:boolea
   }
   useEffect(()=>{
     if(!key)return;
-    setEntries(readArchive(key));
     const sync=(e:StorageEvent)=>{if(e.key===key || !e.key)setEntries(readArchive(key));};
     window.addEventListener("storage",sync);
     return ()=>window.removeEventListener("storage",sync);

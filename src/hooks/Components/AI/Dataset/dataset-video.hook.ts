@@ -8,36 +8,20 @@ export const EPISODE_VIDEO_QUERY_KEY = (nickname: string, dataset: string, episo
     ['episode-video', nickname, dataset, episode] as const;
 
 export const useGetDatasetVideoData = (nickname: string, dataset: string) => {
-    const [videoData, setVideoData] = useState<VideoData | null>(null);
-    const [isLoading, setIsLoading] = useState(false);
-    const [error, setError] = useState<string | null>(null);
-
-    useEffect(() => {
-        if (!nickname || !dataset) {
-            setVideoData(null);
-            return;
-        }
-
-        const loadVideos = async () => {
-            setIsLoading(true);
-            setError(null);
-            try {
-                console.log('Loading videos for dataset:', nickname, dataset);
-                const data = await invoke<VideoData>('get_dataset_video_data', { nickname, dataset });
-                console.log('Loaded videos for dataset:', data);
-                setVideoData(data);
-            } catch (err) {
-                console.error('Error loading videos:', err);
-                setError(err instanceof Error ? err.message : 'Failed to load videos');
-            } finally {
-                setIsLoading(false);
-            }
-        };
-
-        loadVideos();
-    }, [nickname, dataset]);
-
-    return { videoData, isLoading, error };
+    const { data, isLoading, error } = useQuery({
+        queryKey: ['dataset-video-data', nickname, dataset],
+        queryFn: () => invoke<VideoData>('get_dataset_video_data', { nickname, dataset }),
+        enabled: Boolean(nickname && dataset),
+        networkMode: 'always',
+        retry: false,
+        refetchOnWindowFocus: false,
+        gcTime: 0,
+    });
+    return {
+        videoData: data ?? null,
+        isLoading,
+        error: error instanceof Error ? error.message : error ? 'Failed to load videos' : null,
+    };
 };
 
 export const useGetEpisodeVideos = (nickname: string, dataset: string, episode: number, cameraCount: number) => {

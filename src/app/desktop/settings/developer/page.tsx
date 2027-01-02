@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { resolveClientDesktopEnvironmentSettings } from '@/environments/environment';
 import { FaArrowLeft, FaCheckCircle, FaGlobe, FaSpinner } from 'react-icons/fa';
 import { toast } from 'react-toastify';
@@ -33,35 +33,23 @@ const environmentCards: Array<{
 
 export default function DesktopDeveloperSettingsPage() {
     const { data, isLoading, error } = useDesktopEnvironmentSettings();
-    const [environment, setEnvironment] = useState<DesktopEnvironment>('production');
-    const [customRestApiUrl, setCustomRestApiUrl] = useState('http://192.168.1.220:5200/v1');
-    const [customStudioWebUrl, setCustomStudioWebUrl] = useState('http://192.168.1.220:3000');
-    const [customUpdaterManifestUrl, setCustomUpdaterManifestUrl] = useState('http://192.168.1.220:3000/latest.json');
-    const [resolvedSettings, setResolvedSettings] = useState<DesktopEnvironmentSettings | null>(null);
+    const [draft, setDraft] = useState<Partial<DesktopEnvironmentSettings> | null>(null);
     const [isSaving, setIsSaving] = useState(false);
+    const environment = draft?.environment ?? data?.environment ?? 'production';
+    const customRestApiUrl = draft?.customRestApiUrl ?? data?.customRestApiUrl ?? 'http://192.168.1.220:5200/v1';
+    const customStudioWebUrl = draft?.customStudioWebUrl ?? data?.customStudioWebUrl ?? 'http://192.168.1.220:3000';
+    const customUpdaterManifestUrl = draft?.customUpdaterManifestUrl ?? data?.customUpdaterManifestUrl ?? 'http://192.168.1.220:3000/latest.json';
     const isDeveloperEnvironment = environment === 'local';
 
-    useEffect(() => {
-        if (!data) {
-            return;
-        }
-
-        setEnvironment(data.environment);
-        setCustomRestApiUrl(data.customRestApiUrl);
-        setCustomStudioWebUrl(data.customStudioWebUrl);
-        setCustomUpdaterManifestUrl(data.customUpdaterManifestUrl);
-        setResolvedSettings(data);
-    }, [data]);
-
     const previewSettings = useMemo<DesktopEnvironmentSettings | null>(() => {
-        if (!resolvedSettings) {
+        if (!data) {
             return null;
         }
 
         try {
             return resolveClientDesktopEnvironmentSettings({
                 environment,
-                teleopLogLevel: resolvedSettings.teleopLogLevel,
+                teleopLogLevel: data.teleopLogLevel,
                 customRestApiUrl,
                 customStudioWebUrl,
                 customUpdaterManifestUrl,
@@ -69,7 +57,7 @@ export default function DesktopDeveloperSettingsPage() {
         } catch {
             return null;
         }
-    }, [customRestApiUrl, customStudioWebUrl, customUpdaterManifestUrl, environment, resolvedSettings]);
+    }, [customRestApiUrl, customStudioWebUrl, customUpdaterManifestUrl, environment, data]);
 
     const persistEnvironmentSettings = async (
         nextEnvironment: DesktopEnvironment,
@@ -81,16 +69,12 @@ export default function DesktopDeveloperSettingsPage() {
         try {
             const saved = await saveDesktopEnvironmentSettings({
                 environment: nextEnvironment,
-                teleopLogLevel: resolvedSettings?.teleopLogLevel,
+                teleopLogLevel: data?.teleopLogLevel,
                 customRestApiUrl: nextCustomRestApiUrl,
                 customStudioWebUrl: nextCustomStudioWebUrl,
                 customUpdaterManifestUrl: nextCustomUpdaterManifestUrl,
             });
-            setResolvedSettings(saved);
-            setEnvironment(saved.environment);
-            setCustomRestApiUrl(saved.customRestApiUrl);
-            setCustomStudioWebUrl(saved.customStudioWebUrl);
-            setCustomUpdaterManifestUrl(saved.customUpdaterManifestUrl);
+            setDraft(null);
             toast.success(
                 <div className="space-y-1">
                     <div className="flex items-center gap-2 font-semibold">Desktop environment updated</div>
@@ -117,7 +101,7 @@ export default function DesktopDeveloperSettingsPage() {
     };
 
     const handleEnvironmentSelect = async (nextEnvironment: DesktopEnvironment) => {
-        setEnvironment(nextEnvironment);
+        setDraft({ ...draft, environment: nextEnvironment });
         await persistEnvironmentSettings(nextEnvironment, customRestApiUrl, customStudioWebUrl, customUpdaterManifestUrl);
     };
 
@@ -198,7 +182,7 @@ export default function DesktopDeveloperSettingsPage() {
                                             id="custom-rest-api-url"
                                             type="text"
                                             value={customRestApiUrl}
-                                            onChange={(event) => setCustomRestApiUrl(event.target.value)}
+                                            onChange={(event) => setDraft({ ...draft, customRestApiUrl: event.target.value })}
                                             onBlur={() => void handleDeveloperInputsBlur()}
                                             disabled={isSaving}
                                             className="w-full rounded border border-slate-600 bg-slate-800 px-3 py-2 text-sm text-white placeholder-slate-400 focus:border-yellow-500 focus:ring-1 focus:ring-yellow-500/30 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
@@ -217,7 +201,7 @@ export default function DesktopDeveloperSettingsPage() {
                                             id="custom-studio-web-url"
                                             type="text"
                                             value={customStudioWebUrl}
-                                            onChange={(event) => setCustomStudioWebUrl(event.target.value)}
+                                            onChange={(event) => setDraft({ ...draft, customStudioWebUrl: event.target.value })}
                                             onBlur={() => void handleDeveloperInputsBlur()}
                                             disabled={isSaving}
                                             className="w-full rounded border border-slate-600 bg-slate-800 px-3 py-2 text-sm text-white placeholder-slate-400 focus:border-yellow-500 focus:ring-1 focus:ring-yellow-500/30 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
@@ -236,7 +220,7 @@ export default function DesktopDeveloperSettingsPage() {
                                             id="custom-updater-manifest-url"
                                             type="text"
                                             value={customUpdaterManifestUrl}
-                                            onChange={(event) => setCustomUpdaterManifestUrl(event.target.value)}
+                                            onChange={(event) => setDraft({ ...draft, customUpdaterManifestUrl: event.target.value })}
                                             onBlur={() => void handleDeveloperInputsBlur()}
                                             disabled={isSaving}
                                             className="w-full rounded border border-slate-600 bg-slate-800 px-3 py-2 text-sm text-white placeholder-slate-400 focus:border-yellow-500 focus:ring-1 focus:ring-yellow-500/30 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"

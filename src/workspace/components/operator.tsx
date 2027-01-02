@@ -1,4 +1,5 @@
 "use client";
+import Image from "next/image";
 import { useEffect, useRef, useState } from "react";
 import { robotAccess } from "../../../packages/sdk/connector";
 import styles from "./operator.module.css";
@@ -48,10 +49,12 @@ function Feed({
   name,
   call,
   live,
+  now,
 }: {
   name: string;
   call: Request;
   live: boolean;
+  now: number;
 }) {
   const [frame, setFrame] = useState<{
     observedAt: number;
@@ -79,7 +82,7 @@ function Feed({
     };
   }, [call, live, name]);
   const age = frame
-    ? Math.max(0, Date.now() / 1000 - frame.observedAt)
+    ? Math.max(0, now / 1000 - frame.observedAt)
     : Infinity;
   return (
     <figure>
@@ -93,7 +96,8 @@ function Feed({
           : (age > 1 ? "Stale · " : "") + age.toFixed(1) + " s"}
       </figcaption>
       {live && frame && (
-        <img alt={name} src={"data:image/jpeg;base64," + frame.jpegBase64} />
+        <Image unoptimized loading="eager" width={640} height={480} style={{height:"auto"}}
+          alt={name} src={"data:image/jpeg;base64," + frame.jpegBase64} />
       )}
     </figure>
   );
@@ -143,6 +147,7 @@ export function Operator({
     (!host.owner || host.owner === "lan") &&
     !stop;
   const enabled = ready && armed && view === "drive";
+  if (armed && !enabled) arm(false);
   const release = useRef(() => {});
   useEffect(() => {
     let done = false,
@@ -253,7 +258,6 @@ export function Operator({
   useEffect(() => {
     if (!enabled) {
       release.current();
-      arm(false);
       return;
     }
     const c = control.current;
@@ -408,7 +412,7 @@ export function Operator({
       )}
       <div className={styles.feeds}>
         {feeds.map((name) => (
-          <Feed key={name} name={name} live={live} call={call} />
+          <Feed key={name} name={name} live={live} call={call} now={now} />
         ))}
       </div>
       {view === "drive" && (

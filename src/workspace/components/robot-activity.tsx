@@ -39,15 +39,12 @@ export function useRobotActivity(id: string | null, fresh: boolean, control?: {
     const timer = setTimeout(() => setChange(null), 3500);
     return () => clearTimeout(timer);
   }, [change]);
+  if (stopRequest && (stopRequest.id !== id || enabled === false)) setStopRequest(null);
   useEffect(() => {
     if (!stopRequest) return;
-    if (stopRequest.id !== id || enabled === false) {
-      setStopRequest(null);
-      return;
-    }
     const timer = setTimeout(() => setLate(true), Math.max(0,stopRequest.at+5000-Date.now()));
     return () => clearTimeout(timer);
-  }, [stopRequest, id, enabled]);
+  }, [stopRequest]);
   // Show only known lifecycle events, never raw messages or credentials.
   const events = Array.isArray(control?.log) ? control.log.slice(-20).filter(e =>
     e && typeof e.event === "string" && Object.prototype.hasOwnProperty.call(labels,e.event)

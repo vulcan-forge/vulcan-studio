@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { GeneralModal } from '../GeneralModal';
 import { FaRobot } from 'react-icons/fa';
 import { useModalContext } from '@/hooks/Modals/context.hook';
@@ -14,22 +14,17 @@ import { toastErrorDefaults, toastSuccessDefaults } from '@/utils/toast/toast-ut
 interface AddMyRobotModalProps {}
 
 export const AddMyRobotModal: React.FC<AddMyRobotModalProps> = () => {
-    const [nickname, setNickname] = useState('');
+    const [nicknameDraft, setNickname] = useState('');
     const [isSubmitting, setIsSubmitting] = useState(false);
 
     const { getModalData, closeModal, useGetModal } = useModalContext();
 
     const modelId = 'addMyRobot';
     const { data: modalState }: any = useGetModal(modelId);
-    const { data: existingRobot } = useGetOwnedRobotByNickname(nickname);
-
     const robot: Robot | undefined = getModalData('addMyRobot');
-    useEffect(() => {
-        if (robot && !nickname) {
-            const defaultName = robot.robot_type ? `${robot.robot_type}-001` : 'my-robot-001';
-            setNickname(defaultName);
-        }
-    }, [robot, nickname]);
+    const defaultName = robot ? `${robot.robot_type || 'my-robot'}-001` : '';
+    const nickname = nicknameDraft || defaultName;
+    const { data: existingRobot } = useGetOwnedRobotByNickname(nickname);
 
     const onAddRobot = async (nickname: string) => {
         if (existingRobot) {

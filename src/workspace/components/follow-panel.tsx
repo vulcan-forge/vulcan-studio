@@ -1,5 +1,5 @@
 "use client";
-import {useEffect,useLayoutEffect,useRef,useState} from "react";
+import {useEffect,useCallback,useLayoutEffect,useRef,useState} from "react";
 import type {useRobotWorkspace} from "../hooks/use-robot-workspace";
 import {associated,clearance,plausible,steering,type Direction,type Frame,type Person} from "./follow-person";
 import {traceMessage} from "./chat-activity";
@@ -84,8 +84,9 @@ export function FollowPanel({w}:{w:Workspace}){
     op.active=lease.active;
     setHint(message(dir));
   }
-  useLayoutEffect(()=>{
-    const view=canvas.current!;
+  const attachCanvas=useCallback((view: HTMLCanvasElement|null)=>{
+    canvas.current=view;
+    if(!view)return;
     let worker:Worker;
     try{worker=new Worker("/vision/person-worker.js");}
     catch{setHint("Unable to load the local detector");return;}
@@ -163,6 +164,7 @@ export function FollowPanel({w}:{w:Workspace}){
     view.parentElement?.scrollIntoView({block:"nearest"});
     return ()=>{
       disposed=true;
+      canvas.current=null;
       controller.abort();worker.terminate();bitmap?.close();
       clearInterval(watchdog);clearTimeout(timer);
       window.removeEventListener("blur",interrupt);window.removeEventListener("pagehide",interrupt);
@@ -178,7 +180,7 @@ export function FollowPanel({w}:{w:Workspace}){
     <header><strong>{holding?"Follow · Active":"Follow · Preview"}</strong><span>Front left · On device</span>
       <button aria-label="Close follow" onClick={()=>w.studio.closeFollow()}><X size={16}/></button></header>
     <div className="follow-frame">
-      <canvas ref={canvas} width={640} height={480}/>
+      <canvas ref={attachCanvas} width={640} height={480}/>
       {people.map((p,i)=><button type="button" aria-label={"Select person "+(i+1)} key={i}
         disabled={people.length!==1 || !plausible(p) || holding}
         aria-pressed={selected} style={{left:p.x*100+"%",top:p.y*100+"%",width:p.w*100+"%",height:p.h*100+"%"}}

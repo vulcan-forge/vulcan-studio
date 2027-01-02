@@ -3,7 +3,11 @@ import { KeyRound, Check, LoaderCircle } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 
 type Reply = {user?:string; saved?:boolean; verify?:string; error?:string};
-export function SshSettings({robot,ip,open=false,onDone}:{robot:string;ip?:string;open?:boolean;onDone?:()=>void}) {
+type SshProps = {robot:string;ip?:string;open?:boolean;onDone?:()=>void};
+export function SshSettings(props:SshProps) {
+  return <RobotSshSettings key={JSON.stringify([props.robot,props.ip])} {...props}/>;
+}
+function RobotSshSettings({robot,ip,open=false,onDone}:SshProps) {
   const [user,setUser]=useState("sourccey");
   const [password,setPassword]=useState("");
   const [saved,setSaved]=useState(false);
@@ -23,7 +27,19 @@ export function SshSettings({robot,ip,open=false,onDone}:{robot:string;ip?:strin
     } catch {setError("Update or reopen Desktop.");}
     finally {setPending(false);}
   };
-  useEffect(()=>{void request("info")},[robot,ip]);
+  useEffect(()=>{
+    let active=true;
+    void invoke<{ok:boolean;data:Reply}>("workspace_request",{
+      area:"robots",action:"ssh",body:{robot,ip,op:"info"}
+    }).then(({ok,data})=>{
+      if(!active)return;
+      if(!ok){setError(data.error||"SSH unavailable.");return;}
+      setSaved(!!data.saved);
+      setUser(data.user||"sourccey");
+    }).catch(()=>{if(active)setError("Update or reopen Desktop.");})
+      .finally(()=>{if(active)setPending(false);});
+    return ()=>{active=false;};
+  },[robot,ip]);
   return <details className="studio-ssh" open={open || undefined} onToggle={e=>{if(!e.currentTarget.open){setPassword("");setVerify("");}}}>
     <summary><KeyRound size={16}/>Robot SSH<span>{saved?"Saved":ip}</span></summary>
     <form onSubmit={e=>{e.preventDefault();if(!pending && !verify)void request("save")}}>

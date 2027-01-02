@@ -25,6 +25,7 @@ jobs:
           bun-version: '1.4.5'
       - run: bun install --frozen-lockfile
       - run: bun run test
+      - run: bun x eslint . --max-warnings 0
       - run: bun x tsc --noEmit
       - run: bun run test:release
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

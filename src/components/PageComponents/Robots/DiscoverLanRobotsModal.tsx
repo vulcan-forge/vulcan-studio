@@ -3,7 +3,7 @@
 import { discoverLanRobots } from '@/api/Local/Robot/discovery';
 import { GeneralModal } from '@/components/Elements/Modals/GeneralModal';
 import { Spinner } from '@/components/Elements/Spinner';
-import type { DiscoveredLanRobot } from '@/types/robots/lan-discovery';
+import type { DiscoveredLanRobot, LanRobotDiscoveryResult } from '@/types/robots/lan-discovery';
 import { toastErrorDefaults } from '@/utils/toast/toast-utils';
 import { useEffect, useState } from 'react';
 import { FaCompass, FaNetworkWired, FaRedo } from 'react-icons/fa';
@@ -15,54 +15,36 @@ type DiscoverLanRobotsModalProps = {
     onSelectRobot: (robot: DiscoveredLanRobot) => Promise<void> | void;
 };
 
-type DiscoverState = {
-    hosts: DiscoveredLanRobot[];
-    localIp: string;
-    subnet: string;
-    message?: string | null;
-};
-
-const EMPTY_STATE: DiscoverState = {
+const EMPTY_STATE: LanRobotDiscoveryResult = {
     hosts: [],
     localIp: '',
     subnet: '',
     message: null,
 };
 
-export const DiscoverLanRobotsModal = ({ isOpen, onClose, onSelectRobot }: DiscoverLanRobotsModalProps) => {
-    const [state, setState] = useState<DiscoverState>(EMPTY_STATE);
-    const [isDiscovering, setIsDiscovering] = useState(false);
+export const DiscoverLanRobotsModal = (props: DiscoverLanRobotsModalProps) =>
+    props.isOpen ? <LanDiscovery {...props} /> : null;
+
+const LanDiscovery = ({ isOpen, onClose, onSelectRobot }: DiscoverLanRobotsModalProps) => {
+    const [state, setState] = useState<LanRobotDiscoveryResult>(EMPTY_STATE);
+    const [isDiscovering, setIsDiscovering] = useState(true);
     const [pendingRobotIp, setPendingRobotIp] = useState<string | null>(null);
 
-    const runDiscovery = async () => {
-        setIsDiscovering(true);
-        try {
-            const result = await discoverLanRobots();
-            setState({
-                hosts: result.hosts,
-                localIp: result.localIp,
-                subnet: result.subnet,
-                message: result.message,
-            });
-        } catch (error) {
+    const [scan, setScan] = useState(0);
+    useEffect(() => {
+        let active = true;
+        void discoverLanRobots().then(result => {
+            if (active) setState(result);
+        }).catch(error => {
+            if (!active) return;
             const message = error instanceof Error ? error.message : 'Failed to scan the local network.';
             toast.error(message, { ...toastErrorDefaults });
             setState(EMPTY_STATE);
-        } finally {
-            setIsDiscovering(false);
-        }
-    };
-
-    useEffect(() => {
-        if (!isOpen) {
-            setState(EMPTY_STATE);
-            setIsDiscovering(false);
-            setPendingRobotIp(null);
-            return;
-        }
-
-        void runDiscovery();
-    }, [isOpen]);
+        }).finally(() => {
+            if (active) setIsDiscovering(false);
+        });
+        return () => { active = false; };
+    }, [scan]);
 
     return (
         <GeneralModal isOpen={isOpen} onClose={() => !isDiscovering && onClose()} title="Discover Robots on This LAN" size="lg">
@@ -80,7 +62,10 @@ export const DiscoverLanRobotsModal = ({ isOpen, onClose, onSelectRobot }: Disco
                 </div>
                 <button
                     type="button"
-                    onClick={() => void runDiscovery()}
+                    onClick={() => {
+                        setIsDiscovering(true);
+                        setScan(previous => previous + 1);
+                    }}
                     disabled={isDiscovering}
                     className={`inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-semibold transition ${
                         isDiscovering
