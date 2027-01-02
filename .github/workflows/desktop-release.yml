@@ -3,10 +3,13 @@ on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
       # Exclude numeric components with leading zeros.
       - '!v0[0-9]+.*.*'
       - '!v*.0[0-9]+.*'
       - '!v*.*.0[0-9]+'
+      - '!v*.*.0[0-9]+-rc.*'
+      - '!v*.*.*-rc.0[0-9]+'
 permissions:
   contents: read
 concurrency:
@@ -18,6 +21,7 @@ jobs:
     runs-on: ubuntu-24.04
     if: github.event.created && !github.event.deleted
     outputs:
+      channel: ${{ steps.version.outputs.channel }}
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
     steps:
@@ -38,19 +42,6 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           REF: ${{ github.ref }}
         run: bun scripts/release/plan.js
-      - name: Signing configuration preflight
-        env:
-          UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          SPACES_KEY: ${{ secrets.SPACES_ACCESS_KEY_ID }}
-          SPACES_SECRET: ${{ secrets.SPACES_SECRET_ACCESS_KEY }}
-        run: |
-          node - <<'JS'
-          const required = [
-            'UPDATER_KEY', 'SPACES_KEY', 'SPACES_SECRET',
-          ];
-          const missing = required.filter(key => !process.env[key]);
-          if (missing.length) { console.error('Configure signing secrets before building: ' + missing.join(', ') + '. See docs/desktop-releases.md.'); process.exit(1); }
-          JS
       - run: bun install --frozen-lockfile
       - uses: astral-sh/setup-uv@v6
       - run: bun run test
@@ -187,16 +178,11 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
-  publish:
-    # All stable promotions share one queue, including releases of different tags.
-    concurrency:
-      group: sourccey-desktop-storage-publish
-      cancel-in-progress: false
-      queue: max
+  verify:
     needs: [prepare, native]
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
+    outputs:
+      bundle: ${{ steps.bundle.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -204,7 +190,7 @@ jobs:
           node-version: '24'
       - uses: actions/download-artifact@v4
         with:
-          pattern: desktop-*
+          pattern: desktop-*-*
           path: .local/artifacts
       - run: sudo apt-get update && sudo apt-get install -y minisign
       - name: Verify all platforms and trusted updater signatures
@@ -213,6 +199,42 @@ jobs:
         run: |
           export SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
           node scripts/release/artifacts.js assemble .local/artifacts .local/publish "$VERSION"
+      - name: Check the storage manifest without uploading
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: python3 scripts/release/publish-spaces.py --bundle .local/publish --tag "$RELEASE_TAG" --dry-run
+      - name: Save verified installers and manifests
+        id: bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-${{ needs.prepare.outputs.tag }}-${{ github.run_attempt }}
+          path: .local/publish/
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+  publish:
+    if: needs.prepare.outputs.channel == 'stable' && !contains(github.ref_name, '-')
+    # All stable promotions share one queue, including releases of different tags.
+    concurrency:
+      group: sourccey-desktop-storage-publish
+      cancel-in-progress: false
+      queue: max
+    needs: [prepare, verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y minisign
+      - uses: actions/download-artifact@v5
+        with:
+          artifact-ids: ${{ needs.verify.outputs.bundle }}
+          merge-multiple: true
+          path: .local/publish
+      - name: Check downloaded release
+        working-directory: .local/publish
+        run: sha256sum --check --strict SHA256SUMS
       - uses: astral-sh/setup-uv@v6
       - name: Stage and verify immutable DigitalOcean release
         env:

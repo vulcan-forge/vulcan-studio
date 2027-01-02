@@ -15,7 +15,8 @@ function collect(root = process.cwd(), platform = process.platform, arch = proce
     const updater = artifacts.filter(p => p.endsWith(suffix));
     if (updater.length !== 1) throw new Error(`Expected exactly one ${suffix} updater; clean stale bundle artifacts first.`);
     const updaterPath = updater[0];
-    if (!path.basename(updaterPath).includes(`_${version}_`)) throw new Error('Updater filename does not match this release version.');
+    const unversionedMac = platform === 'darwin' && !/_\d+\.\d+\.\d+/.test(path.basename(updaterPath));
+    if (!unversionedMac && !path.basename(updaterPath).includes(`_${version}_`)) throw new Error('Updater filename does not match this release version.');
     const signature = fs.readFileSync(updaterPath + '.sig', 'utf8').trim();
     if (!signature) throw new Error('Updater signature is missing.');
     let linuxDeb;
@@ -38,21 +39,29 @@ function collect(root = process.cwd(), platform = process.platform, arch = proce
             if (result.error || result.status !== 0) throw new Error('Could not sign the Debian updater artifact.');
             artifacts = files(bundle).filter(p => /(?:\.exe|\.dmg|\.deb|\.rpm|\.AppImage|\.app\.tar\.gz)(?:\.sig)?$/.test(p));
         }
-        linuxDeb = {updater:path.basename(deb), signature:fs.readFileSync(deb + '.sig','utf8').trim()};
+        linuxDeb = {updater:assetName(deb), signature:fs.readFileSync(deb + '.sig','utf8').trim()};
         if (!linuxDeb.signature) throw new Error('Debian updater signature is missing.');
     }
     const key = `${{win32:'windows',darwin:'darwin',linux:'linux'}[platform]}-${arch === 'arm64' ? 'aarch64' : 'x86_64'}`;
     const destination = path.join(root, '.local/release', key);
     fs.rmSync(destination, { recursive: true, force: true });
     fs.mkdirSync(destination, { recursive: true });
+    // Tauri can emit the same unversioned .app.tar.gz on both Mac runners.
+    // Keep signed bytes intact and give GitHub and Spaces identical asset names.
+    function assetName(file) {
+        if (platform === 'darwin' && (file === updaterPath || file === updaterPath + '.sig')) {
+            return `VulcanStudio_${version}_${arch}.app.tar.gz` + (file === updaterPath ? '' : '.sig');
+        }
+        return path.basename(file).replace(/ +/g, '.');
+    }
     const hashes = {};
     for (const artifact of artifacts) {
-        const name = path.basename(artifact);
+        const name = assetName(artifact);
         if (hashes[name]) throw new Error(`Duplicate artifact name: ${name}`);
         fs.copyFileSync(artifact, path.join(destination, name));
         hashes[name] = createHash('sha256').update(fs.readFileSync(artifact)).digest('hex');
     }
-    fs.writeFileSync(path.join(destination, 'release.json'), JSON.stringify({ version, platform:key, updater:path.basename(updaterPath), signature, linuxDeb, hashes }, null, 2) + '\n');
+    fs.writeFileSync(path.join(destination, 'release.json'), JSON.stringify({ version, platform:key, updater:assetName(updaterPath), signature, linuxDeb, hashes }, null, 2) + '\n');
     console.log(`[release] Collected ${key} artifacts at ${destination}`);
     return destination;
 }
