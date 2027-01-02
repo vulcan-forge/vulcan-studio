@@ -12,6 +12,7 @@ const { spawn, spawnSync } = require('child_process');
 const { finalizeArtifactNames } = require('./artifact-names');
 const { shouldRunReleaseFlow } = require('./tauri-build-routing');
 const { nativeEnvironment } = require('./native-env');
+const { loadReleaseEnvironment } = require('./release-env');
 
 const nativeEnv = nativeEnvironment();
 for (const key of Object.keys(process.env)) {
@@ -21,8 +22,11 @@ for (const key of Object.keys(process.env)) {
     console.log(`[tauri-env] Removed inherited Snap libraries from ${key}.`);
 }
 
-const REQUIRED_KEYS = ['TAURI_SIGNING_PUBLIC_KEY', 'TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD'];
-const MACOS_RELEASE_KEYS = [
+// The updater trusts plugins.updater.pubkey in tauri.conf.json. The release
+// entry point validates the private key and allows an explicitly empty password.
+const SIGNING_KEYS = [
+    'TAURI_SIGNING_PRIVATE_KEY',
+    'TAURI_SIGNING_PRIVATE_KEY_PASSWORD',
     'APPLE_SIGNING_IDENTITY',
     'APPLE_API_ISSUER',
     'APPLE_API_KEY',
@@ -62,44 +66,16 @@ function checkLinuxInotifyLimits() {
     return false;
 }
 
-/**
- * @param {string} contents
- * @returns {Record<string, string>}
- */
-function parseDotEnv(contents) {
-    /** @type {Record<string, string>} */
-    const out = {};
-    const lines = contents.split(/\r?\n/);
-    for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith('#')) continue;
-        const eq = trimmed.indexOf('=');
-        if (eq === -1) continue;
-        const key = trimmed.slice(0, eq).trim();
-        let value = trimmed.slice(eq + 1).trim();
-        if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-            value = value.slice(1, -1);
-        }
-        out[key] = value;
+// CI supplies credentials directly. Local builds may use an optional .env.
+// Only forward known signing keys, preserving values supplied by the caller.
+const envFromFile = loadReleaseEnvironment(process.cwd(), Object.create(null));
+for (const key of SIGNING_KEYS) {
+    if (process.env[key] === undefined && envFromFile[key] !== undefined) {
+        process.env[key] = envFromFile[key];
     }
-    return out;
-}
-
-const envPath = join(process.cwd(), '.env');
-/** @type {Record<string, string>} */
-let envFromFile = {};
-if (existsSync(envPath)) {
-    try {
-        envFromFile = parseDotEnv(readFileSync(envPath, 'utf8'));
-} catch (err) {
-        console.warn(`[tauri-env] Warning: failed to read .env: ${err instanceof Error ? err.message : String(err)}`);
-    }
-} else {
-    console.warn('[tauri-env] Warning: .env not found.');
 }
 
 const args = process.argv.slice(2);
-const requiresSigningKeys = args[0] === 'build';
 if (args[0] === 'dev' && !args.includes('--help') && !args.includes('-h') && !args.includes('--no-watch') && !checkLinuxInotifyLimits()) {
     process.exit(1);
 }
@@ -111,14 +87,6 @@ const tauriCandidates =
           ]
         : [join(process.cwd(), 'node_modules', '.bin', 'tauri')];
 const bin = tauriCandidates.find(existsSync) ?? 'tauri';
-for (const key of [...REQUIRED_KEYS, ...MACOS_RELEASE_KEYS]) {
-    if (process.env[key]) continue;
-    if (envFromFile[key]) {
-        process.env[key] = envFromFile[key];
-    } else if (requiresSigningKeys && REQUIRED_KEYS.includes(key)) {
-        console.warn(`[tauri-env] Warning: ${key} is not set.`);
-    }
-}
 
 if (shouldRunReleaseFlow(args)) {
     console.log('[tauri-env] Routing build through the verified native release flow.');

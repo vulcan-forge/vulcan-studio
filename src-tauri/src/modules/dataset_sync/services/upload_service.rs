@@ -20,99 +20,6 @@ const PROTOCOL_VERSION: u32 = 1;
 pub struct UploadService;
 
 impl UploadService {
-    pub async fn register_on_startup(connection: &DatabaseConnection) -> Result<(), String> {
-        if !PrivacyService::dataset_metadata_enabled(connection)
-            .await
-            .map_err(|error| format!("Failed to read data sharing preference: {error}"))?
-        {
-            return Ok(());
-        }
-
-        let identity = Self::get_identity(connection)
-            .await
-            .map_err(|error| format!("Failed to load installation identity: {error}"))?;
-        let api_base = Self::dataset_sync_api_base_url()?;
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| format!("Failed to initialize dataset sync client: {error}"))?;
-
-        Self::register_installation(&client, &api_base, &identity.installation_id).await?;
-        Ok(())
-    }
-
-    pub async fn retry_metadata_on_startup(
-        connection: &DatabaseConnection,
-    ) -> Result<MetadataTransmissionReport, String> {
-        if !PrivacyService::dataset_metadata_enabled(connection)
-            .await
-            .map_err(|error| format!("Failed to read data sharing preference: {error}"))?
-        {
-            return Ok(Self::empty_transmission_report());
-        }
-
-        connection
-            .execute(Statement::from_sql_and_values(
-                DbBackend::Sqlite,
-                "UPDATE dataset_metadata_upload \
-                 SET state = 'queued', updated_at = ?, next_attempt_at = NULL, \
-                     last_error = 'Upload interrupted by application shutdown' \
-                 WHERE state = 'uploading'",
-                [Utc::now().into()],
-            ))
-            .await
-            .map_err(|error| format!("Failed to recover interrupted metadata uploads: {error}"))?;
-
-        Self::transmit_queued_metadata(connection, 20).await
-    }
-
-    pub async fn queue_completed_dataset_metadata(
-        connection: &DatabaseConnection,
-        robot_id: &str,
-        repo_id: &str,
-    ) -> Result<QueuedDatasetMetadata, String> {
-        if !PrivacyService::dataset_metadata_enabled(connection)
-            .await
-            .map_err(|error| format!("Failed to read data sharing preference: {error}"))?
-        {
-            return Err("Dataset metadata sharing is disabled.".to_string());
-        }
-
-        let dataset_name = Self::dataset_name_from_repo_id(repo_id)?;
-        let report = tauri::async_runtime::spawn_blocking(Self::discover_datasets)
-            .await
-            .map_err(|error| format!("Dataset discovery task failed: {error}"))??;
-        let discovery_root = report.root.clone();
-        let dataset = report
-            .datasets
-            .into_iter()
-            .find(|candidate| candidate.name == dataset_name)
-            .ok_or_else(|| {
-                format!(
-                    "Dataset {dataset_name} is not yet classified as complete by dataset discovery"
-                )
-            })?;
-        let info = Self::read_discovered_info(&discovery_root, &dataset.info_path)?;
-
-        Self::queue_metadata(
-            connection,
-            QueueDatasetMetadataRequest {
-                robot_id: robot_id.to_string(),
-                dataset_id: repo_id.trim().to_string(),
-                metadata: json!({
-                    "source": "studio-record",
-                    "repoId": repo_id.trim(),
-                    "info": info,
-                    "codebaseVersion": dataset.codebase_version,
-                    "totalEpisodes": dataset.total_episodes,
-                    "totalFrames": dataset.total_frames,
-                }),
-            },
-        )
-        .await
-    }
-
     pub async fn transmit_queued_metadata(
         connection: &DatabaseConnection,
         limit: u64,
@@ -522,6 +429,7 @@ impl UploadService {
         }
     }
 
+    #[cfg(test)]
     fn dataset_name_from_repo_id(repo_id: &str) -> Result<String, String> {
         let normalized = repo_id.trim().trim_end_matches('/');
         let name = normalized.rsplit('/').next().unwrap_or_default();

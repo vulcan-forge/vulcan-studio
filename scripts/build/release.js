@@ -34,7 +34,7 @@ for (const name of ['TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASS
     if (process.env[name] === undefined || (name === 'TAURI_SIGNING_PRIVATE_KEY' && !process.env[name])) fail(`${name} is required for official updater artifacts.`);
 }
 
-const doctor = spawnSync('bun', ['scripts/build/doctor.js', '--release'], { stdio: 'inherit', env: process.env, shell: process.platform === 'win32' });
+const doctor = spawnSync('bun', ['scripts/build/doctor.js', '--release'], { stdio: 'inherit', env: process.env });
 if (doctor.error || doctor.status !== 0) fail('Fix build prerequisites before starting a signed release.');
 
 const script = join(process.cwd(), 'scripts', 'build', `release-${hostPlatform}.js`);
@@ -44,7 +44,6 @@ const result = spawnSync('bun', [script, ...forwardedArguments], {
     cwd: process.cwd(),
     env: process.env,
     stdio: 'inherit',
-    shell: process.platform === 'win32',
 });
 if (result.error instanceof Error && result.error.message) {
     fail(`Failed to start ${hostPlatform} release flow: ${result.error.message}`);

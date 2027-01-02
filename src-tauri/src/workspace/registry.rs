@@ -633,8 +633,16 @@ async fn dispatch(a: &Access, name: &str, args: &Value, native_token: Option<&st
         if !(device_request || matches!(name,"get_studio_context"|"get_robot_camera") || AGENT_TOOLS.contains(&name) || (native_workspace(a) && (PROPOSALS.contains(&name) || SENSORS.contains(&name) || PLANNING.contains(&name)))) {
             return Err(error(StatusCode::FORBIDDEN,"Unavailable in connected agent sessions."));
         }
-        if budget.fetch_update(std::sync::atomic::Ordering::SeqCst,std::sync::atomic::Ordering::SeqCst,|n|n.checked_sub(1)).is_err() {
-            return Err(error(StatusCode::TOO_MANY_REQUESTS,"This client response reached its robot tool-call limit."));
+        use std::sync::atomic::Ordering::SeqCst;
+        let mut remaining = budget.load(SeqCst);
+        loop {
+            let Some(next) = remaining.checked_sub(1) else {
+                return Err(error(StatusCode::TOO_MANY_REQUESTS, "This client response reached its robot tool-call limit."));
+            };
+            match budget.compare_exchange_weak(remaining, next, SeqCst, SeqCst) {
+                Ok(_) => break,
+                Err(current) => remaining = current,
+            }
         }
         if device_request {return device_tool(a,name,args);}
         if PLANNING.contains(&name) { return plan_in_turn(a, name, args).await; }
@@ -1630,7 +1638,7 @@ pub fn update_desktop_lan(token: &str, mut robots: Vec<Value>) {
             "desktop-lan".into(),
             Bridge {
                 id: "desktop-lan".into(),
-                name: "This desktop · LAN".into(),
+                name: "This desktop Â· LAN".into(),
                 last_seen: Some(Instant::now()),
                 observed_at: Some(now()),
                 robots,
