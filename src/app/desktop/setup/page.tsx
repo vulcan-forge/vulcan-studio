@@ -1,5 +1,6 @@
 'use client';
 
+import studioMark from '@/studio-mark';
 import { useEffect, useRef } from 'react';
 import Image from 'next/image';
 import { Spinner } from '@/components/Elements/Spinner';
@@ -49,7 +50,7 @@ export default function SetupPage() {
                         <div className="flex items-center gap-4">
                             <div className="rounded-2xl border border-slate-700 bg-slate-950/50 p-2.5">
                                     <Image
-                                        src="/assets/logo/SourcceyLogo.png"
+                                        src={studioMark}
                                         alt="Vulcan Studio"
                                         width={48}
                                         height={48}

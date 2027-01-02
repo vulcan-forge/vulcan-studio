@@ -31,16 +31,17 @@ export async function robotToolRequest(body: { name: string; arguments: Record<s
 }
 
 /** The static Tauri bundle has no Next API server. All credentials go through native IPC. */
-export async function workspaceFetch(input: string, init?: RequestInit): Promise<Response> {
+type JsonReply = Pick<Response, "ok" | "status" | "json">;
+export async function workspaceFetch(input: string, init?: RequestInit): Promise<JsonReply> {
   if (!isTauri()) return fetch(input, init);
   const match = /^\/api\/(ai|robots|camera)\/([a-z]+)$/.exec(input);
   if (!match) throw new Error("Unknown workspace request.");
   init?.signal?.throwIfAborted();
   const result = await nativeRequest(match[1]!, match[2]!,
     typeof init?.body === "string" ? JSON.parse(init.body) : null, init?.signal);
-  return new Response(JSON.stringify(result.data), {
-    status: result.ok ? 200 : 400, headers: { "Content-Type": "application/json" },
-  });
+  // IPC already delivered a decoded value. Keep the JSON interface used by
+  // browser clients without allocating a second copy of images and chat data.
+  return { ok: result.ok, status: result.ok ? 200 : 400, json: async () => result.data };
 }
 
 export async function socketEndpoint(endpoint: string): Promise<string> {

@@ -4,7 +4,7 @@ const { createHash } = require('node:crypto');
 const { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } = require('node:fs');
 const { join, dirname } = require('node:path');
 const { spawnSync } = require('node:child_process');
-const INPUTS = ['src', 'packages/sdk', 'public', 'package.json', 'bun.lock', 'next.config.ts', 'next.config.js', 'next.config.mjs', 'tsconfig.json', 'postcss.config.mjs', 'postcss.config.js', '.env', '.env.local', '.env.production', '.env.production.local'];
+const INPUTS = ['src', 'src-tauri/icons/128x128@2x.png', 'packages/sdk', 'public', 'package.json', 'bun.lock', 'next.config.ts', 'next.config.js', 'next.config.mjs', 'tsconfig.json', 'postcss.config.mjs', 'postcss.config.js', '.env', '.env.local', '.env.production', '.env.production.local'];
 function digest(root, paths) {
     const hash = createHash('sha256');
     function visit(relative) {

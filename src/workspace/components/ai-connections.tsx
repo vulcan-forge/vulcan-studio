@@ -253,6 +253,7 @@ export function AIConnections({
             setBusy(false);
         }
     }
+    if (!open && !job) return null;
     return (
         <>
             <dialog ref={ref} className={accountOnly ? "ai-dialog" : "ai-dialog agent-manager"} aria-label={accountOnly ? "Vulcan account" : "Desktop agents"} onCancel={cancelSetup}

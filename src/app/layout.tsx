@@ -1,5 +1,4 @@
-import Provider from '@/app/provider';
-import { MainLayout } from '@/components/Layouts/Main/MainLayout';
+import { ScrubLegacyCache } from './scrub-legacy-cache';
 import type { Metadata } from 'next';
 import Script from 'next/script';
 import './globals.css';
@@ -16,9 +15,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 {process.env.NODE_ENV === 'development' && (
                     <Script src="/dev-browser-compat.js" strategy="beforeInteractive" />
                 )}
-                <Provider>
-                    <MainLayout>{children}</MainLayout>
-                </Provider>
+                <ScrubLegacyCache />
+                {children}
             </body>
         </html>
     );

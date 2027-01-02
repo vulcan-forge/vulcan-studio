@@ -312,18 +312,8 @@ pub async fn start(dev_origin: Option<String>) -> Result<DesktopWorkspace, Strin
         .timeout(Duration::from_secs(365))
         .build()
         .map_err(|e| e.to_string())?;
-    let response: Value = client
-        .post(format!("{origin}/registry/workspaces"))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-    let robot_token = response["token"]
-        .as_str()
-        .ok_or("Could not create the desktop robot workspace")?
-        .to_owned();
+    let robot_token = registry::create_workspace()
+        .map_err(|_| "Could not create the desktop robot workspace")?;
     registry::trust_native_owner(&robot_token);
     Ok(DesktopWorkspace {
         companion,
@@ -441,9 +431,9 @@ pub async fn workspace_request(
         return registry::desktop_control(&state.robot_token, body.unwrap_or(Value::Null)).await;
     }
     if area == "robots" && action == "tool"
-        && body.as_ref().is_some_and(|b| b["name"] == "get_robot_camera")
+        && body.as_ref().is_some_and(registry::is_desktop_read)
     {
-        return registry::camera_preview(&state.robot_token, body.unwrap_or(Value::Null)).await;
+        return registry::desktop_read(&state.robot_token, body.unwrap_or(Value::Null)).await;
     }
     if area == "robots" && action == "audio" {
         let result = remote_start::audio::run(&state.robot_token, &body.unwrap_or(Value::Null)).await;
