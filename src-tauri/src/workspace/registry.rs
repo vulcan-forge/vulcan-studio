@@ -555,7 +555,7 @@ pub(super) async fn desktop_control(token: &str, body: Value) -> std::result::Re
 pub(super) fn is_desktop_read(body: &Value) -> bool {
     matches!(
         body["name"].as_str(),
-        Some("get_robot_camera" | "get_robot_status" | "get_robot_observations")
+        Some("get_robot_camera" | "get_robot_status" | "get_robot_observations" | "get_robot_capabilities")
     )
 }
 
@@ -1409,7 +1409,7 @@ mod tests {
     async fn desktop_reads_preserve_registry_errors() {
         let token = create_workspace().unwrap();
         trust_native_owner(&token);
-        for name in ["get_robot_status", "get_robot_observations"] {
+        for name in ["get_robot_status", "get_robot_observations", "get_robot_capabilities"] {
             let body = json!({"name":name,"arguments":{"robot_id":"missing"}});
             for credential in ["invalid", token.as_str()] {
                 let mut headers = HeaderMap::new();

@@ -52,8 +52,13 @@ export function useTrip(scope:string,chat:string|null,driver:{current:SpeedContr
   const interaction=useRef(0);
   const running=useRef<null|((reason:string)=>void)>(null);
   const stop=()=>running.current?.("Stopped");
-  function allowVoice(limit:VoiceLimit|null){
-    const allowed=limit && voiceLimits.includes(limit) && scope && chat && foreground()?limit:null;
+  function allowVoice(limit:VoiceLimit|null, fromSettings=false){
+    // Only the permission editor can change a grant inside a modal. Execution
+    // still requires the dialog to be closed, including for automatic moves.
+    const editing=fromSettings && document.hasFocus() && !document.hidden &&
+      !!document.querySelector("dialog.workspace-settings[open] .permission-sheet") &&
+      !document.querySelector('dialog[open]:not(.workspace-settings),[aria-modal="true"]:not(.workspace-settings)');
+    const allowed=limit && voiceLimits.includes(limit) && scope && chat && (editing || foreground())?limit:null;
     voiceGrant.current=allowed?{limit:allowed}:null;
     setVoiceSeconds(allowed);
     if(voiceRunning.current)stop();

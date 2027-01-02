@@ -224,6 +224,18 @@ impl VoiceActivity {
     }
 }
 
+/// Computer dictation accepts only bounded mono PCM, never a user-provided WAV header.
+pub(super) fn computer_wav(encoded: &str) -> Result<Vec<u8>, String> {
+    if encoded.len() > MAX_PCM.div_ceil(3) * 4 {
+        return Err(NO_PHRASE.into());
+    }
+    let pcm = STANDARD.decode(encoded).map_err(|_| NO_PHRASE)?;
+    if pcm.len() % 2 != 0 {
+        return Err(NO_PHRASE.into());
+    }
+    wav(pcm.into())
+}
+
 fn wav(pcm: VecDeque<u8>) -> Result<Vec<u8>, String> {
     if !(3 * BYTES..=MAX_PCM).contains(&pcm.len()) {
         return Err(NO_PHRASE.into());
@@ -252,6 +264,18 @@ fn wav(pcm: VecDeque<u8>) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn computer_dictation_bounds_and_format() {
+        let audio = vec![1; 3 * BYTES];
+        let result = computer_wav(&STANDARD.encode(&audio)).unwrap();
+        assert_eq!(&result[24..28], &16_000u32.to_le_bytes());
+        assert_eq!(&result[44..], &audio);
+        assert!(computer_wav("invalid").is_err());
+        for len in [2, 3 * BYTES + 1, MAX_PCM + 2] {
+            assert!(computer_wav(&STANDARD.encode(vec![1; len])).is_err());
+        }
+    }
 
     #[derive(Default)]
     struct Fake {

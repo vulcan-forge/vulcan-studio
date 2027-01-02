@@ -467,13 +467,15 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
         return super::ROBOTS.request("control",json!({"ipAddress":ip,"control":{"operation":"release","controllerId":args["controller_id"],"sequence":args["sequence"]}})).await;
     }
     if matches!(name, "stop_robot" | "disconnect_robot") {
-        super::camera_teleop::stop(id,"Robot stopped.").await;
+        super::remote_start::interrupt(id);
+        // Submit the SDK's priority stop immediately, even while the camera
+        // session lock is busy. Await both before reporting the result.
+        let (stopped, ()) = tokio::join!(biased;
+            super::ROBOTS.request("control", json!({"ipAddress":ip,"control":{"operation":"stop"}})),
+            super::camera_teleop::stop(id,"Robot stopped.")
+        );
         let mut errors = vec![];
-        if let Err(error) = super::ROBOTS.request("control",
-            json!({"ipAddress":ip,"control":{"operation":"stop"}}),
-        )
-        .await
-        {
+        if let Err(error) = stopped {
             errors.push(error);
         }
         if name == "disconnect_robot" {

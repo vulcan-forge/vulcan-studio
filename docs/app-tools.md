@@ -42,7 +42,7 @@ the UI; it does not expose the native service or Tauri IPC.
 
 Built-in chat uses the same dispatcher. Tools cover robot discovery/connection,
 capabilities, observations, cameras, action/event history, bounded movement, joint
-steps, release and stop. The camera teleoperator requires an operator to arm it
+steps, release and stop. An operator must arm **Settings → Teleoperator**
 in Studio before a delegated session can begin.
 
 Native app tools include the package catalog, SLAM

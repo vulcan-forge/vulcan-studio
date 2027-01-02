@@ -114,7 +114,7 @@ export function hardwareSnapshot(telemetry:Sample|undefined,fresh:boolean,state?
     battery:battery?{voltage:battery.voltage,percent:battery.state_of_charge}:null};
 }
 
-export function HardwareStatus({ telemetry, fresh }: { telemetry?: Sample; fresh: boolean }) {
+export function HardwareStatus({ telemetry, fresh, audioHint }: { telemetry?: Sample; fresh: boolean; audioHint?:string }) {
   const groups=hardwareGroups(telemetry,fresh);
   const rows = groups.flatMap(g => g.rows);
   const connected = rows.filter(r => r.ok === true).length;
@@ -124,9 +124,9 @@ export function HardwareStatus({ telemetry, fresh }: { telemetry?: Sample; fresh
       {unknown > 0 && <span>{unknown} unknown</span>}</header>
     <div>{groups.map(({label, Icon, rows}) => <section key={label} aria-label={label}>
       <h3><Icon size={15}/>{label}<small>{rows.filter(r=>r.ok===true).length} / {rows.length}</small></h3>
-      <dl>{rows.map(({name, ok}) => <div key={name}><dt>{name}</dt>
+      <dl>{rows.map(({name, ok, id}) => <div key={name}><dt>{name}</dt>
         <dd data-state={ok === true ? "up" : ok === false ? "down" : "unknown"}>
-          {ok === true ? "Connected" : ok === false ? "Offline" : "Unknown"}
+          {ok === true ? "Connected" : ok === false ? "Offline" : (id==="speaker" || id==="microphone") && audioHint ? audioHint : "Unknown"}
         </dd></div>)}</dl>
     </section>)}</div>
     {unknown > 0 && <small>{fresh ? "Unknown means no recent health reading was reported." : "Waiting for fresh hardware readings."}</small>}

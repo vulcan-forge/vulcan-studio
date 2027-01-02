@@ -327,7 +327,7 @@ export function Teleoperator({
 
     const armed = !!status?.armed;
     return (
-        <section id="robot-teleoperator-panel" aria-label="Camera teleoperator" className="camera-operator">
+        <section id="robot-teleoperator-panel" aria-label="Teleoperator" className="camera-operator">
             <div className="operator-modes" role="group" aria-label="Teleoperator mode">
                 <button type="button" aria-pressed={!gesturesMode} disabled={armed || busy} onClick={()=>chooseGestures(false)}>Manual</button>
                 <button type="button" aria-pressed={gesturesMode} disabled={armed || busy} onClick={()=>chooseGestures(true)}>AI gestures</button>

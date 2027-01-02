@@ -1,5 +1,4 @@
-import { AppBootScreen } from '@/components/Elements/AppBootScreen';
-
+// Preserve the Suspense boundary required by desktop auth without a splash screen.
 export default function Loading() {
-    return <AppBootScreen message="Loading interface..." />;
+    return null;
 }

@@ -6,7 +6,7 @@ export type RobotConnection = {
   connectedAt?: number;
   lastInterruption?: {channel:string; reason:string; at:number; number:number; gapMs?:number};
   protocolVersion: number | null; observationsReceived: number; observationAgeSeconds: number | null; lastObservationAt?: number;
-  hostControl?: {log?: {at:number;event:string}[]; actions_enabled?: boolean; owner?: string | null; drivers?: Record<string,string>; error?: string};
+  hostControl?: {studio_enabled?:boolean; studio_parts?:string[]; log?: {at:number;event:string}[]; actions_enabled?: boolean; owner?: string | null; drivers?: Record<string,string>; error?: string};
   control?: { active: boolean; operation: string | null };
   observation?: { state: Record<string, number>; cameras: { name: string; imageAvailable: boolean; jpegBytes: number }[]; telemetry: Record<string, unknown>; packetBytes: number };
 };

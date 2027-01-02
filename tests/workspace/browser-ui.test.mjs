@@ -61,7 +61,7 @@ await page.addInitScript(({ frame,profile }) => {
       state.sim.feedback=state.sim.trackJog?sample():lagged;
     }
   },20);
-  const connection = () => ({ connected: true, provider: 'codex', model: 'codex-test', connections: [{ provider: 'codex', model: 'codex-test', models: [{ id: 'codex-test', name: 'Test Codex' }] }], tools: [] });
+  const connection = () => ({ connected: true, provider: 'codex', model: 'codex-test', connections: [{ provider: 'codex', model: 'codex-test', models: [{ id: 'codex-test', name: 'Test Codex', efforts:['low','medium','high','xhigh'],defaultEffort:'medium' }] }], tools: [] });
   state.callbacks=[];
   window.isTauri = true;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {unregisterListener:()=>{}};
@@ -98,6 +98,7 @@ await page.addInitScript(({ frame,profile }) => {
       }
       if(command==="studio_hardware")return {cpu:"Fixture CPU",gpus:["Fake GPU"],ram:16,free:8,memory:[]};
       if(command==="voice_input"){
+        if(args.action==="computer_dictation")return {text:"Computer microphone test."};
         if(args.action==="motion_wait")return new Promise(resolve=>setTimeout(()=>resolve(!state.locked),args.body.ms));
         if(args.action==="wait")return new Promise(resolve=>setTimeout(()=>resolve(null),args.body.ms));
         if(args.action==="session")return {unlocked:!state.locked};
@@ -141,6 +142,8 @@ await page.addInitScript(({ frame,profile }) => {
       if (command === 'workspace_info') return { binaryPreview:true, origin: 'http://127.0.0.1:9999', endpoint: 'ws://127.0.0.1:9999/ws', socketEndpoint: 'ws://127.0.0.1:9999/ws?token=test' };
       if (command === 'workspace_request') {
         if (args.area === 'robots' && args.action === 'ssh') {
+          if (args.body?.op === 'audio_status') return {ok:true,data:{speaker_connected:true,microphone_connected:false}};
+          if (args.body?.op === 'lan_status') return {ok:true,data:{review:"verified"}};
           if (args.body?.op === 'start_status') return {ok:true,data:{actionsEnabled:true}};
           if (args.body.op === 'save') state.savedSSH=true;
           if (args.body.op === 'forget') state.savedSSH=false;
@@ -160,6 +163,13 @@ await page.addInitScript(({ frame,profile }) => {
         }
         if (args.area === 'robots') {
           if (args.action === 'start') {
+            if(state.timingTest){
+              if(args.body.review!=="verified" || !args.body.epoch)throw Error("Missing reviewed session");
+              state.startedAt=performance.now();
+              setTimeout(()=>{state.standby=false;state.access={studio_parts:["base"]}},55);
+              await new Promise(resolve=>setTimeout(resolve,900));
+              return {ok:true,data:{accepted:true}};
+            }
             if (state.lanRestricted) return {ok:true,data:{accepted:true}};
             if (state.rejectStart) return {ok:false,data:{error:"Set up SSH to start."}};
             if (state.delayedStartup) {
@@ -230,7 +240,7 @@ await page.addInitScript(({ frame,profile }) => {
             await new Promise(resolve=>setTimeout(resolve,900));
           if (name === 'get_robot_capabilities' || name === 'get_robot_observations') return { ok:true, data: { robotId:state.fleetTest?input.robot_id:'lan-test',  executionTransport:true, activeOperation:state.camera?.armed ? "camera_teleop" : state.active, actions:state.actions, events:state.events, connection: {
             ipAddress:input.robot_id==='lan-two'?'192.168.1.21':'192.168.1.20', jointStreaming:true, jointTargets:!state.sim.legacy,transportEpoch:state.transportEpoch,linkEpoch:state.epoch||'first', commandReady:!state.commandsDown, observationsFresh:!state.stale,
-            status:state.stale||state.commandsDown?'stale':'connected', commandsEnabled:!state.commandsDown&&!state.stale&&!state.standby, hostControl:{log:state.log || [{at:1733200000000,event:"relay.connected"}],actions_enabled:!state.standby,owner:state.standby?null:"lan"}, commandPort:5555, observationPort:5556, protocolVersion:2, observationsReceived:state.sim.on?state.sim.frame:Math.floor(performance.now()/24), observationAgeSeconds:state.stale?4:0.03,
+            status:state.stale||state.commandsDown?'stale':'connected', commandsEnabled:!state.commandsDown&&!state.stale&&!state.standby, hostControl:{...state.access,log:state.log || [{at:1733200000000,event:"relay.connected"}],actions_enabled:!state.standby,owner:state.standby?null:"lan"}, commandPort:5555, observationPort:5556, protocolVersion:2, observationsReceived:state.sim.on?state.sim.frame:Math.floor(performance.now()/24), observationAgeSeconds:state.stale?4:0.03,
             observation:{state:state.voiceFixture??(state.sim.on?state.sim.feedback:{'left_shoulder_pan.pos':state.pan??12.5,'left_gripper.pos':22,'right_shoulder_pan.pos':-3,'z.pos':20,'x.vel':0,'y.vel':0,'theta.vel':0}),cameras:(state.gridTest?['front_left','front_right','front_bottom','wrist_left','wrist_right']:['front_left']).map(name=>({name,imageAvailable:true,jpegBytes:200})),telemetry:{motors:{left_gripper:{age_s:.15,connected:true},right_gripper:{age_s:.3,connected:false}},capabilities:{...(state.connector?{connector:state.connector,command_expiry:true,stop_motion:true}:{}),base_ready:true,lift_ready:true,joint_units:"normalized",calibration_pose:state.sim.pose,arms:{left:{ready:true},right:{ready:true}}},battery:{state_of_charge:75,voltage:12.6},imu:{temperature_c:24},lidar:state.personFixture?{healthy:true,age_s:.02,scan:{timestamp_ns:Date.now()*1e6,
               points:Array.from({length:80},(_,i)=>[230+i,state.obstacle ? .6 : 3])}}:{healthy:true,scan:{points:[[90,2,100],[180,1,90],[270,0.35,90],[181,0.15,70],[342,0.32,70],[96.681,0.029,12],[97.367,0.028,14],[98.054,0.028,16],[98.74,0.028,17],[99.42,0.028,20],[100.135,0.028,21],[100.851,0.028,24],[101.566,0.028,26],[102.282,0.027,27],[102.997,0.027,29],[103.713,0.026,31],[104.428,0.026,31],[105.144,0.026,31],[105.859,0.026,31],[106.575,0.027,31],[107.29,0.027,31],[108,0.028,30],[108.713,0.028,29],[109.425,0.028,27],[110.138,0.029,26],[110.851,0.029,24],[111.564,0.029,22],[112.276,0.029,21],[112.989,0.029,18],[113.702,0.029,17],[114.415,0.029,16],[115.127,0.03,15],[115.84,0.03,13],[116.56,0.032,12],[117.275,0.033,11],[117.991,0.035,10],[189.032,0.248,34],[189.741,0.246,108],[190.45,0.243,166],[191.2,0.24,169],[191.903,0.239,168],[192.605,0.239,166],[193.308,0.239,161],[194.011,0.241,145],[194.714,0.244,96],[195.416,0.247,86],[196.119,0.25,133],[196.822,0.262,139],[337.571,0.226,67],[338.28,0.225,107],[338.99,0.224,97],[339.706,0.221,82],[340.423,0.217,77],[341.139,0.215,70],[341.855,0.214,68],[342.572,0.216,56],[343.288,0.218,46],[344.005,0.221,49],[344.721,0.224,48],[345.437,0.228,52],[346.154,0.231,60]]}}},packetBytes:2048}
           } } };
@@ -250,7 +260,13 @@ await page.addInitScript(({ frame,profile }) => {
           if (name === 'get_robot_camera' && state.staleCamera===input.camera)
             return {ok:true,data:{jpegBase64:frame,observedAt:Date.now()/1000-80,camera:input.camera}};
           if (name === 'get_robot_camera') return {ok:true,data:{jpegBase64:state.personFixture?btoa(atob(frame)+(state.frozen?"still":String(Date.now()))):frame,observedAt:Date.now()/1000,camera:input.camera}};
-          if (name === 'stop_robot') state.active=null;
+          if (name === 'stop_robot') {
+            state.active=null;
+            if(state.timingTest){
+              state.stoppedAt=performance.now();
+              setTimeout(()=>{state.standby=true;state.access={studio_parts:[]}},55);
+            }
+          }
           const event={id:String(state.events.length),at:Date.now(),operation:name,status:'accepted',detail:input};
           state.actions.push(event);state.events.push(event);
           return {ok:true,data:{status:name==='stop_robot'?'stop_sent':'sent',robotId:'lan-test'}};
@@ -385,8 +401,20 @@ await page.addInitScript(({ frame,profile }) => {
 try {
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.getByRole('button', { name: 'Discover robots', exact: true }).waitFor();
+  assert.equal(await page.getByText("Control remotely",{exact:true}).count(),0);
+  assert.equal(await page.getByRole("link",{name:/Try the Sourccey simulator/}).getAttribute("href"),"/simulator/");
+  if (process.env.STUDIO_CONTROL_BENCH === "1") {
+    const {measureControls}=await import("./control-timing.mjs");
+    await measureControls(page);
+  } else {
   assert.match(await page.getByRole('button',{name:'Discover robots',exact:true}).evaluate(el=>getComputedStyle(el).backgroundImage),/linear-gradient/);
-  assert.equal(await page.getByRole('textbox', { name: 'Message your robot' }).count(), 0);
+  const emptyDraft = page.getByRole("textbox",{ name: "Message your robot" });
+  assert.equal(await emptyDraft.getAttribute("placeholder"),"Connect an agent to start chatting");
+  assert(!(await emptyDraft.isEditable()));
+  assert(await page.getByRole("button",{name:"Send message",exact:true}).isDisabled());
+  const sizes = await page.locator(".welcome .discover-button, .welcome .try-simulator").evaluateAll(nodes=>nodes.map(el=>[el.offsetWidth,el.offsetHeight]));
+  assert.equal(sizes.length,2);
+  assert.deepEqual(sizes[0],sizes[1]);
   await page.waitForFunction(()=>document.querySelectorAll('#workspace-navigation').length===1);
   assert.equal(await page.locator('#workspace-navigation').isVisible(), false);
   if(!await page.locator('#workspace-navigation').isVisible()) await page.getByRole('button',{name:'Open navigation',exact:true}).click();
@@ -451,6 +479,22 @@ try {
   await page.getByRole('button',{name:'Connect an agent'}).waitFor();
   assert.deepEqual(await page.evaluate(()=>window.__workspaceTest.calls.find(c=>c.command==='workspace_request'&&c.args.area==='ai'&&c.args.action==='discover')?.args.body),{});
   await page.locator('.connected-row').waitFor();
+  const robotSection=page.locator("#workspace-navigation .side-section").filter({has:page.locator(".connected-row")});
+  assert.equal(await robotSection.locator(".side-children, .side-toggle").count(),0);
+  assert.equal(await robotSection.getByRole("combobox",{name:"Switch robot"}).count(),0);
+  assert.equal(await robotSection.locator(".robot-ip").textContent(),"192.168.1.20");
+  const resizeNav=page.getByRole("separator",{name:"Sidebar width"});
+  await resizeNav.press("ArrowRight");
+  assert.equal(await resizeNav.getAttribute("aria-valuenow"),"244");
+  assert.equal(await page.evaluate(()=>localStorage.getItem("studio.sidebar.width")),"244");
+  const edge=await resizeNav.boundingBox();
+  await page.mouse.move(edge.x+3,edge.y+80);
+  await page.mouse.down();
+  await page.mouse.move(edge.x+43,edge.y+80,{steps:4});
+  await page.mouse.up();
+  assert.equal(await page.locator("#workspace-navigation").evaluate(el=>el.offsetWidth),284);
+  await resizeNav.dblclick();
+  assert.equal(await resizeNav.getAttribute("aria-valuenow"),"236");
   const robotMenu=page.locator("#workspace-navigation").getByRole("button",{name:"Robots",exact:true});
   await robotMenu.click();
   assert.equal(await robotMenu.getAttribute("aria-expanded"),"false");
@@ -465,7 +509,8 @@ try {
   await robot.getByRole("button",{name:"Disable controls",exact:true}).waitFor();
   await robot.getByRole('img',{name:'Front left robot camera'}).first().waitFor();
   await view("Settings");
-  await robot.locator(".studio-ssh summary").click();
+  assert.deepEqual(await robot.locator(".station-settings strong").allTextContents(),["Calibration","QA","Teleoperator","Logs","Robot SSH"]);
+  await setting("Robot SSH");
   assert.equal(await robot.getByLabel("Username").inputValue(),"sourccey");
   await robot.getByLabel("Password",{exact:true}).fill("fixture-only");
   await robot.getByRole("button",{name:"Test & save"}).click();
@@ -475,6 +520,24 @@ try {
   await robot.getByRole("button",{name:"Test & save"}).waitFor();
   assert.equal(await page.evaluate(()=>window.__workspaceTest.calls.some(c=>c.args?.action==="start")),false);
   await view("Controls");
+  const chatHandle=page.getByRole("separator",{name:"Chat width"});
+  await chatHandle.waitFor();
+  const chatSize=()=>page.locator("#workspace-chat").evaluate(el=>el.offsetWidth);
+  const initialChat=await chatSize();
+  await chatHandle.press("ArrowLeft");
+  assert.equal(await chatSize(),initialChat+8);
+  const grip=await chatHandle.boundingBox();
+  await page.mouse.move(grip.x+4,grip.y+80);
+  await page.mouse.down();
+  await page.mouse.move(grip.x-36,grip.y+80,{steps:5});
+  await page.mouse.up();
+  assert.equal(await chatSize(),initialChat+48);
+  assert.equal(await page.evaluate(()=>localStorage.getItem("studio.chat.width")),String(initialChat+48));
+  await chatHandle.press("End");
+  assert((await robot.boundingBox()).width>=420);
+  await chatHandle.dblclick();
+  assert.equal(await chatSize(),initialChat);
+  console.log("PASS docked chat drag, keyboard, saved width, controls minimum and reset");
   const surface = selector => page.locator(selector).evaluate(el=>getComputedStyle(el).backgroundColor);
   assert.equal(await surface(".chat-main"),await surface(".station-panel"));
   const versions = robot.locator(".station-versions");
@@ -487,7 +550,14 @@ try {
   const power=robot.locator("footer.studio-power");
   assert.equal(await robot.locator(".robot-stop").count(),1);
   await power.getByRole("button",{name:"Stop robot"}).waitFor();
-  await page.evaluate(()=>{Object.assign(window.__workspaceTest,{standby:true,lanRestricted:true});});
+  await page.evaluate(()=>{Object.assign(window.__workspaceTest,{standby:true,access:{studio_parts:[]}});});
+  await power.getByText(/Observation only/).waitFor();
+  assert(await power.getByRole("button",{name:"Start robot"}).isDisabled());
+  assert.equal(await page.evaluate(()=>window.__workspaceTest.calls.filter(c=>c.args?.action==="start").length),0);
+  await page.evaluate(()=>{window.__workspaceTest.access={studio_enabled:false};});
+  await power.getByText(/LAN control is disabled/).waitFor();
+  assert(await power.getByRole("button",{name:"Start robot"}).isDisabled());
+  await page.evaluate(()=>{Object.assign(window.__workspaceTest,{access:undefined,standby:true,lanRestricted:true});});
   await power.getByText("Actions off",{exact:true}).waitFor();
   await power.getByRole("button",{name:"Start robot"}).click();
   await power.getByText(/Studio has no control/).waitFor({timeout:16000});
@@ -526,7 +596,7 @@ try {
   await robot.getByRole("button",{name:"Disable controls",exact:true}).waitFor();
   await page.keyboard.press("w");
   assert.deepEqual((await manualCalls()).slice(-2),["forward","release"],"W works immediately after Start");
-  const logTools=robot.locator(".robot-panel-body .connection-tools");
+  const logTools=robot.locator("#robot-settings-logs");
   const movementPanel=robot.locator(".robot-drive-layout");
   const jointPanel=robot.locator(".robot-servo-controls");
   const audioPanel=robot.getByRole("region",{name:"Robot audio and events"});
@@ -542,18 +612,16 @@ try {
   assert((await boundsOf(movementPanel)).top < movementTop);
   assert.equal((await boundsOf(power)).top,footerTop);
   console.log("PASS movement scrolls above joints and audio, Start and Stop stay fixed");
-  const logsButton = logTools.getByRole("button",{name:"Robot logs"});
-  await logsButton.click();
-  await logTools.getByRole("region",{name:"Recent robot activity"}).getByText(/Relay connected/).waitFor();
+  await setting("Logs");
+  await logTools.getByText(/Relay connected/).waitFor();
   await logTools.getByRole("button",{name:"Clear logs"}).click();
   await logTools.getByText("No events yet").waitFor();
-  await logsButton.click();
-  await logsButton.click();
+  await setting("Logs");
   await logTools.getByText("No events yet").waitFor();
   await page.evaluate(()=>{window.__workspaceTest.log=[{at:1733200000000,event:"relay.connected"},{at:1733200001000,event:"relay.idle"}]});
   await logTools.getByText(/Relay ready/).waitFor({timeout:3000});
   assert.equal(await logTools.getByText(/Relay connected/).count(),0);
-  await logsButton.click();
+  await view("Controls");
   await scrollBody.evaluate(el=>{el.scrollTop=0});
   assert.equal(await countStarts(), beforeLostReply + 1);
   assert.equal(await robot.getByText(/SSH timed out|Confirm start|Waiting for live status/).count(),0);
@@ -564,6 +632,8 @@ try {
   await page.waitForTimeout(360);
   await robot.locator('.station-health section[aria-label="Left arm"] dd[data-state=up]').waitFor();
   await robot.locator('.station-health section[aria-label="Right arm"] dd[data-state=down]').waitFor();
+  await robot.locator(".station-health dt",{hasText:"Speakers"}).locator("+ dd[data-state=up]").waitFor();
+  await robot.locator(".station-health dt",{hasText:"Microphone"}).locator("+ dd[data-state=down]").waitFor();
   await page.screenshot({path:join(tmpdir(),'desktop-status-panel.png')});
   assert.equal(await robot.getByRole('button',{name:'Cameras & LiDAR'}).count(),0);
   await view("Controls");
@@ -588,6 +658,25 @@ try {
   assert.equal(await robot.getByText("Arm joints",{exact:true}).count(),0);
   await robot.getByRole("button",{name:"Enable controls"}).click();
   assert(await forwardButton.isEnabled());
+  await page.evaluate(()=>{Object.assign(window.__workspaceTest,{standby:true,access:{studio_parts:[]}})});
+  await power.getByText("Start grants LAN control of all parts").waitFor();
+  assert(await power.getByRole("button",{name:"Start robot"}).isEnabled());
+  await page.evaluate(()=>{window.__workspaceTest.timingTest=true;});
+  const beforeFastStart=await countStarts();
+  await power.getByRole("button",{name:"Start robot"}).click();
+  await robot.getByRole("button",{name:"Disable controls"}).waitFor({timeout:700});
+  const startMs=await page.evaluate(()=>performance.now()-window.__workspaceTest.startedAt);
+  assert.equal(await countStarts(),beforeFastStart+1);
+  await power.getByRole("button",{name:"Stop robot"}).click();
+  await power.getByText("Start grants LAN control of all parts").waitFor({timeout:700});
+  const stopMs=await page.evaluate(()=>performance.now()-window.__workspaceTest.stoppedAt);
+  assert(await forwardButton.isDisabled());
+  assert.equal(await countStarts(),beforeFastStart+1);
+  console.log("PASS simulated 55 ms telemetry with slow Start reply, observed Start/Stop ms",Math.round(startMs),Math.round(stopMs));
+  await page.evaluate(()=>{Object.assign(window.__workspaceTest,{timingTest:false,standby:false,access:{studio_parts:["base"]}});window.dispatchEvent(new Event("online"));});
+  await robot.getByRole("button",{name:"Disable controls"}).waitFor();
+  assert(await forwardButton.isEnabled());
+  await page.evaluate(()=>{window.__workspaceTest.access=undefined;});
   await page.evaluate(()=>window.__workspaceTest.connector=null);
   await robot.getByText("Arm joints",{exact:true}).waitFor();
   console.log("PASS connector arm and rover control availability");
@@ -625,7 +714,7 @@ try {
   const beforeChat=(await manualCalls()).length;
   await page.keyboard.type("wasd");
   assert.equal((await manualCalls()).length,beforeChat);
-  await composer.fill("");
+  assert.equal(await composer.inputValue(),"");
   assert(await forwardButton.isEnabled(),"chat focus releases motion without turning controls off");
   await forwardButton.click();
   await page.evaluate(()=>{window.__workspaceTest.delayDrive=true;});
@@ -978,7 +1067,7 @@ try {
     await page.evaluate(()=>{window.__workspaceTest.sim.on=false;});
   }
   console.log("PASS clockwise LiDAR, absolute joint target, held jog and release");
-  await setting("Camera teleoperator");
+  await setting("Teleoperator");
 
   assert.equal(await robot.getByLabel('OpenAI API key').count(),0);
   await robot.getByRole('button',{name:'Preview',exact:true}).click();
@@ -1009,7 +1098,7 @@ try {
   assert.equal(await page.evaluate(()=>window.__workspaceTest.camera.samples),0);
   await view("Status");
   await page.waitForFunction(()=>!window.__workspaceTest.camera.armed);
-  await setting("Camera teleoperator");
+  await setting("Teleoperator");
   await robot.getByRole("button",{name:"AI gestures",exact:true}).click();
   await robot.getByRole('button',{name:'Preview',exact:true}).click();
   await robot.getByText('Local preview').waitFor();
@@ -1026,6 +1115,7 @@ try {
   await robot.getByText("Connection details").click();
   await robot.getByText("Commands / observations").waitFor();
   const hardware=robot.getByRole("region",{name:"Hardware connections"});
+  await hardware.locator("dt",{hasText:"Speakers"}).locator("+ dd[data-state=up]").waitFor();
   const previousCount=await hardware.locator("header strong").innerText();
   await page.evaluate(()=>{window.__workspaceTest.missingStatus=true;window.dispatchEvent(new Event("online"));});
   await robot.getByText("Desktop read delayed").waitFor({timeout:1500});
@@ -1123,6 +1213,9 @@ try {
   assert.equal(await camera.getAttribute("src"),goodImage,"late previews never replace a good image");
   assert.equal(await blits(),goodBlits,"late previews never replace a good bitmap");
   await perfPanel.click();
+  const tileSlots=()=>robot.locator(".robot-camera-grid .robot-camera-tile").evaluateAll(tiles=>tiles.map(el=>[el.getAttribute("aria-label"),el.offsetTop,el.offsetLeft]));
+  const beforeRecovery=await tileSlots();
+  assert.equal(beforeRecovery.length,5);
   await page.evaluate(()=>{Object.assign(window.__workspaceTest,{expiredPreview:false,gridTest:true});window.dispatchEvent(new Event("online"));});
   const pin=robot.getByRole("button",{name:"Prioritize Wrist right camera"});
   await pin.click();
@@ -1132,6 +1225,7 @@ try {
     for (const c of window.__workspaceTest.calls) if(c.command==="workspace_camera_frame")latest[c.args.camera]=c.args.targetFps;
     return latest.wrist_right===12 && latest.front_left===3;
   });
+  assert.deepEqual(await tileSlots(),beforeRecovery);
   await pin.click();
   await page.waitForFunction(()=>window.__workspaceTest.calls.filter(c=>c.command==="workspace_camera_frame"&&c.args.camera==="wrist_right").at(-1)?.args.targetFps===5);
   // The fixture changes frame IDs while displaying the same pixels.
@@ -1197,7 +1291,8 @@ try {
   await page.evaluate(()=>{window.__workspaceTest.stale=false;});
   const movementCalls = () => page.evaluate(()=>window.__workspaceTest.calls.filter(c=>['drive_robot','step_robot_joint'].includes(c.args?.body?.name)).length);
   const beforeHelpers=await movementCalls();
-  await setting("Images");
+  await view("Controls");
+  await robot.getByRole("button",{name:"Images",exact:true}).click();
   await robot.locator('.harness-panel > summary').click();
   await robot.getByRole('status',{name:'Robot map association'}).getByText('Robot source verified',{exact:true}).waitFor();
   await robot.getByRole('button',{name:'Capture snapshot',exact:true}).click();
@@ -1310,7 +1405,8 @@ try {
   assert.equal(await page.getByText('codex login').count(),0);
   await page.waitForFunction(() => {
     const logos = [...document.querySelectorAll('.agent-option img.agent-logo')];
-    return logos.length === 4 && logos.every(img => img.naturalWidth > 0);
+    return logos.length === 3 && logos.every(img => img.naturalWidth > 0) &&
+      !!document.querySelector('.agent-option svg.agent-logo path');
   });
   assert.equal(await page.locator('.agent-manager .agent-option').count(),6);
   await page.getByRole('button',{name:'Set up external MCP clients'}).click();
@@ -1351,6 +1447,18 @@ try {
   assert.equal(await page.evaluate(()=>window.__workspaceTest.calls.find(c=>c.command==='workspace_request'&&c.args.area==='ai'&&c.args.action==='connect').args.body.provider),'codex');
   await page.getByRole('dialog',{name:'Desktop agents'}).waitFor({state:'hidden'});
   await page.getByRole('combobox',{name:'Chat model'}).waitFor();
+  const pickerTrigger=page.getByRole("combobox",{name:"Chat model"});
+  await pickerTrigger.click();
+  const effortSlider=page.getByRole("slider",{name:"Reasoning effort"});
+  await effortSlider.waitFor();
+  await effortSlider.press("End");
+  assert.equal(await effortSlider.getAttribute("aria-valuetext"),"Extra high");
+  await page.mouse.click(5,5);
+  await effortSlider.waitFor({state:"hidden"});
+  await pickerTrigger.click();
+  await effortSlider.waitFor();
+  assert.equal(await effortSlider.getAttribute("aria-valuetext"),"Medium");
+  await page.keyboard.press("Escape");
   const draft=page.getByRole('textbox', { name: 'Message your robot' });
   assert.equal(await page.getByText("Connect an agent",{exact:true}).count(),0);
   if(await page.getByRole("button",{name:"Open navigation",exact:true}).isVisible())
@@ -1358,42 +1466,62 @@ try {
   await bottomNav.getByText("Agents",{exact:true}).click();
   await agentDialog.getByRole("heading",{name:"Manage agents"}).waitFor();
   await agentDialog.getByRole("button",{name:"Close AI connections"}).click();
-  const mic=page.getByRole("button",{name:"Robot microphone",exact:true});
+  await page.getByRole("button",{name:"Start conversation",exact:true}).waitFor();
+  await page.getByRole("button",{name:"Voice mode"}).click();
+  await page.getByRole("region",{name:"Voice mode selection"}).getByRole("button",{name:/Dictation/}).click();
+  const mic=page.getByRole("button",{name:"Computer microphone",exact:true});
   const voicePanel=page.getByRole("region",{name:"Voice input"});
   const chatCount=()=>page.evaluate(()=>window.__workspaceTest.calls.filter(c=>c.command==="workspace_request"&&c.args.action==="chat").length);
   const beforeVoice=await chatCount();
+  async function openTools() {
+    if (!await page.locator("#workspace-navigation").isVisible())
+      await page.getByRole("button",{name:"Open navigation",exact:true}).click();
+    await page.locator(".simple-navigation-bottom").getByText("Settings",{exact:true}).click();
+    await page.getByRole("button",{name:"Tools",exact:true}).click();
+  }
+  await page.getByRole("button",{name:"Attach text or code file"}).waitFor();
+  const fileInput = page.getByLabel("Attach file",{exact:true});
+  await fileInput.setInputFiles({name:"demo.txt",mimeType:"text/plain",buffer:Buffer.from("Move forward for 3 seconds")});
+  await page.getByText("demo.txt",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"Remove attachment"}).click();
+  assert.equal(await chatCount(),beforeVoice);
+
   const panelBeforeTools=await robot.isVisible();
-  await page.getByRole("button",{name:"Tools",exact:true}).click();
+  await openTools();
   assert(await page.getByRole("switch",{name:"Robot tools",exact:true}).isChecked());
   await page.getByText("Telemetry live",{exact:true}).waitFor({timeout:3000});
   await page.keyboard.press("Escape");
   assert.equal(await robot.isVisible(),panelBeforeTools,"Closing tools preserves the robot panel");
+  const computerPanel=page.getByRole("region",{name:"Computer dictation"});
   await draft.fill("Existing draft.");
   await mic.click();
-  await voicePanel.getByRole("button",{name:/Install Whisper Base/}).click();
-  await voicePanel.getByRole("button",{name:"Test sample"}).click();
-  await voicePanel.getByText(/Sample · Hello world/).waitFor();
+  await computerPanel.getByRole("button",{name:/Install Whisper Base/}).click();
+  await computerPanel.getByRole("button",{name:"Test sample"}).click();
+  await computerPanel.getByText(/Sample · Hello world/).waitFor();
   assert.equal(await page.evaluate(()=>window.__workspaceTest.calls.some(c=>c.command==="voice_input")),false);
-  await voicePanel.getByRole("button",{name:"Record",exact:true}).click();
-  await voicePanel.getByText(/Listening/).waitFor();
+  await computerPanel.getByRole("button",{name:"Record",exact:true}).click();
+  await computerPanel.getByText("Listening",{exact:true}).waitFor();
   assert.equal(await draft.isEditable(),false);
-  await voicePanel.getByRole("button",{name:"Done"}).click();
-  await voicePanel.waitFor({state:"detached"});
-  assert.equal(await draft.inputValue(),"Existing draft. Look at the door.");
-  assert.equal(await draft.isEditable(),true);
-  for(const exit of ["cancel","blur","epoch"]){
-    await mic.click();
-
-    await voicePanel.getByText(/Listening/).waitFor();
-    if(exit==="epoch")await page.evaluate(()=>{window.__workspaceTest.epoch="dictation-changed";});
-    else if(exit==="blur")await page.evaluate(()=>window.dispatchEvent(new Event("blur")));
-    else await voicePanel.getByRole("button",{name:"Cancel dictation"}).click();
-    await voicePanel.waitFor({state:"detached",timeout:5000});
-    assert.equal(await draft.inputValue(),"Existing draft. Look at the door.");
-  }
+  await computerPanel.getByRole("button",{name:"Cancel computer dictation"}).click();
+  await mic.click();
+  await computerPanel.getByText("Listening",{exact:true}).waitFor();
+  await page.evaluate(()=>window.dispatchEvent(new Event("blur")));
+  await computerPanel.waitFor({state:"detached"});
+  assert.equal(await draft.inputValue(),"Existing draft.");
+  await draft.fill("");
+  console.log("PASS optional Whisper, sample without mic, cancel, blur and no auto-submit");
+  await page.getByRole("button",{name:"Computer microphone",exact:true}).click();
+  await page.getByRole("region",{name:"Computer dictation"}).getByText("Listening",{exact:true}).waitFor();
+  await computerPanel.getByRole("img",{name:"Computer microphone level"}).waitFor();
+  await page.waitForFunction(()=>[...document.querySelectorAll(".voice-graph i")].some(b=>b.clientHeight>4));
+  await page.waitForTimeout(650);
+  await page.getByRole("button",{name:"Finish computer dictation"}).click();
+  await page.waitForFunction(()=>document.querySelector(".composer textarea").value==="Computer microphone test.");
+  const pcmBytes=await page.evaluate(()=>atob(window.__workspaceTest.calls.find(c=>c.args?.action==="computer_dictation").args.body.pcm).length);
+  assert(pcmBytes>=9600 && pcmBytes<=640000);
   assert.equal(await chatCount(),beforeVoice);
   await draft.fill("");
-  console.log("PASS optional Whisper, sample without mic, editable append, cancel, blur, epoch and no auto-submit");
+  console.log("PASS computer microphone, bounded PCM and draft-only transcription");
   const detailsBeforeGPU=await robot.isVisible();
   await page.getByRole("button",{name:"GPU & System"}).click();
   const stats=page.getByRole("region",{name:"System performance"});
@@ -1407,7 +1535,7 @@ try {
   await page.getByRole("button",{name:"Voice mode"}).click();
   const menu=page.getByRole("region",{name:"Voice mode selection"});
   assert.equal(await menu.getByRole("button").count(),2);
-  await menu.getByRole("button",{name:/Conversation/}).click();
+  await menu.getByRole("button",{name:/Robot conversation/}).click();
   assert.equal(await voicePanel.count(),0);
   await page.getByRole("button",{name:"Start conversation",exact:true}).click({timeout:4000});
   await voicePanel.getByText(/Listening/).waitFor({timeout:4000});
@@ -1542,10 +1670,10 @@ try {
   assert.equal(await draft.inputValue(),"");
   await voicePanel.getByRole("button",{name:"Stop conversation"}).click();
   assert.equal(await chatCount(),beforeVoice+6);
-  assert.deepEqual(await page.evaluate(()=>window.__workspaceTest.calls.filter(c=>c.args?.action==="audio").map(c=>c.args.body.text)),["Here is a short joke.",toolReply,"Your turn.",toolReply,shoulders,"My battery is at 75 percent.",...Array(3).fill("I see the front left fixture."),"Voice movement is off. Enable it in Tools under Permissions, then ask again.","I didn’t run that action. I’m still listening."]);
+  assert.deepEqual(await page.evaluate(()=>window.__workspaceTest.calls.filter(c=>c.args?.action==="audio").map(c=>c.args.body.text)),["Here is a short joke.",toolReply,"Your turn.",toolReply,shoulders,"My battery is at 75 percent.",...Array(3).fill("I see the front left fixture."),"Voice movement is off. Enable it in Settings under Tools and Permissions, then ask again.","I didn’t run that action. I’m still listening."]);
   await draft.fill("");
   console.log("PASS conversation, levels, hardware, battery playback and unsupported actions keep listening");
-  await page.getByRole("button",{name:"Tools",exact:true}).click();
+  await openTools();
   await page.getByRole("button",{name:/^Permissions/}).click();
   const panelAccess=page.getByRole("region",{name:"Session permissions"});
   await panelAccess.getByRole("checkbox",{name:"Voice · Front bottom"}).check();
@@ -1577,7 +1705,7 @@ try {
   const driveCard=voicePanel.getByRole("group",{name:"Voice movement review"});
   const liveDrive=page.getByRole("group",{name:"Active timed move"});
   const beforeMovement=await chatCount();
-  await page.getByRole("button",{name:"Tools",exact:true}).click();
+  await openTools();
   await page.getByRole("button",{name:/^Permissions/}).click();
   const voiceSwitch=panelAccess.getByRole("switch",{name:"Voice movement",exact:true});
   const backgroundSwitch=panelAccess.getByRole("switch",{name:"Background voice movement",exact:true});
@@ -1742,7 +1870,7 @@ try {
   console.log("PASS local voice drive, full review duration, safety stop, revoked grant and resumed listening");
   const savedPermissions=panelAccess.getByRole("switch",{name:"Remember permissions on this PC"});
   async function checkPanel(){
-    await page.getByRole("button",{name:"Tools",exact:true}).click();
+    await openTools();
     await page.getByRole("button",{name:/^Permissions/}).click();
   }
   await checkPanel();
@@ -1948,7 +2076,7 @@ try {
   assert.equal(await page.locator(".tool-trace").count(),0);
   await search.fill("");
   await robot.getByRole("button",{name:"Medium",exact:true}).click();
-  await page.getByRole("button",{name:"Tools · Auto",exact:true}).waitFor();
+  assert.equal(await page.getByText("Auto drive on",{exact:true}).count(),0);
   await draft.fill("Move forward for 2 seconds please");
   const startCount=(await agentDrives()).length;
   await page.getByRole("button",{name:"Send message",exact:true}).click();
@@ -1967,7 +2095,7 @@ try {
   await review.getByRole("button",{name:"Cancel"}).click();
   assert.equal((await agentDrives()).length,after);
   await page.evaluate(()=>window.dispatchEvent(new Event("blur")));
-  await page.getByRole("button",{name:"Tools",exact:true}).waitFor();
+
   if(await page.getByRole("button",{name:"Open navigation",exact:true}).isVisible())
     await page.getByRole("button",{name:"Open navigation",exact:true}).click();
   const conversationList=page.getByRole("button",{name:"Conversations",exact:true});
@@ -2033,8 +2161,9 @@ try {
   await page.getByText("Vision fixture front_left missing",{exact:true}).waitFor({timeout:6000});
   assert.equal(await photos(),2);
   assert(!JSON.stringify(await page.evaluate(()=>localStorage.getItem("studio.chats.v1.desktop"))).includes("/9j/"));
-  await page.getByRole("button",{name:"Tools",exact:true}).click();
+  await openTools();
   await page.getByRole("button",{name:"Stop sharing images"}).click();
+  await page.keyboard.press("Escape");
   await askVision("Describe the left wrist camera");
   await reviewImage.getByRole("button",{name:"Cancel"}).click();
   assert.equal(await photos(),2);
@@ -2073,7 +2202,7 @@ try {
   const grantButton=approval.getByRole("button",{name:"Allow this session"});
   const permissions=page.getByRole("region",{name:"Session permissions"});
   const openPermissions=async()=>{
-    await page.getByRole("button",{name:"Tools",exact:true}).click();
+    await openTools();
     await page.getByRole("button",{name:/^Permissions/}).click();
     await permissions.waitFor({timeout:2500});
   };
@@ -2126,7 +2255,7 @@ try {
   await askVision("Say: Tool toggle");
   await grantButton.click();
   await submitted(8);
-  await page.getByRole("button",{name:"Tools",exact:true}).click();
+  await openTools();
   const master=page.getByRole("switch",{name:"Robot tools",exact:true});
   await master.uncheck();
   await page.getByText("Telemetry sharing off",{exact:true}).waitFor({timeout:2500});
@@ -2137,9 +2266,14 @@ try {
   await submitted(9);
   // Submission precedes the audio reply and the grant commit. First observe
   // the granted session so the detached check cannot pass before it exists.
-  await page.locator(".permission-dot").waitFor({state:"attached",timeout:5000});
+  await approval.waitFor({state:"detached"});
+  await openTools();
+  await page.getByRole("button",{name:/^Permissions/}).click();
+  const speakerGrant=permissions.getByRole("switch",{name:"Speaker",exact:true});
+  assert(await speakerGrant.isChecked());
   await page.evaluate(()=>{window.__workspaceTest.epoch="new-permission-scope";});
-  await page.locator(".permission-dot").waitFor({state:"detached",timeout:5000});
+  await page.waitForFunction(()=>document.querySelector('[aria-label="Speaker"][role=switch]')?.checked===false);
+  await page.keyboard.press("Escape");
   await askVision("Say: Five");
   await approval.getByRole("button",{name:"Cancel"}).click();
   assert.equal((await audioCalls()).length,9);
@@ -2259,23 +2393,26 @@ try {
   await membersToggle.click();
   console.log("PASS sidebar fleet list, member disclosure and keyboard navigation");
   const allowVoice=async()=>{
-    await page.getByRole("button",{name:"Tools",exact:true}).click();
+    await openTools();
     await page.getByRole("button",{name:/^Permissions/}).click();
     const perms=page.getByRole("region",{name:"Session permissions"});
     await perms.getByRole("switch",{name:"Voice movement",exact:true}).check();
     await perms.getByRole("switch",{name:"Remember permissions on this PC"}).check();
     await page.keyboard.press("Escape");
   };
-  const robotRow=page.getByRole("button",{name:/Sourccey.*1\.20/}).first();
-  const switchBack=async()=>{
-    if(!(await robotRow.isVisible()))await page.getByRole("button",{name:"Open navigation",exact:true}).click();
-    await robotRow.click();
+  const robotPicker=sideNav.getByRole("combobox",{name:"Switch robot"});
+  const switchRobot=async id=>{
+    if(!await sideNav.isVisible())await page.getByRole("button",{name:"Open navigation",exact:true}).click();
+    await robotPicker.selectOption(id);
+    await page.waitForFunction(id=>document.querySelector('select[aria-label="Switch robot"]')?.value===id,id);
+    assert.equal(await sideNav.locator(".connected-row").count(),1);
     await page.waitForTimeout(600);
   };
+  const switchBack=()=>switchRobot("lan-test");
   await switchBack();
   await allowVoice();
   await page.getByRole("button",{name:"Voice mode"}).click();
-  await page.getByRole("region",{name:"Voice mode selection"}).getByRole("button",{name:/Conversation/}).click();
+  await page.getByRole("region",{name:"Voice mode selection"}).getByRole("button",{name:/Robot conversation/}).click();
   const micPanel=page.getByRole("region",{name:"Voice input"});
   const beginVoice=async()=>{
     await page.getByRole("button",{name:"Start conversation",exact:true}).click();
@@ -2289,10 +2426,7 @@ try {
   await micPanel.getByText(/Allow and remember Voice movement/).waitFor({timeout:5000});
   assert.equal((await voiceDrives()).length,prior);
   await micPanel.getByRole("button",{name:"Stop conversation"}).click();
-  const rowTwo=page.getByRole("button",{name:/Sourccey.*1\.21/}).first();
-  if(!(await rowTwo.isVisible()))await page.getByRole("button",{name:"Open navigation",exact:true}).click();
-  await rowTwo.click();
-  await page.waitForTimeout(600);
+  await switchRobot("lan-two");
   await allowVoice();
   await switchBack();
   await beginVoice();
@@ -2366,6 +2500,7 @@ try {
     console.log("PASS typed clarification, cancel, read-only device answer, rejected move and follow-up");
   }
 
+  }
   }
   assert.deepEqual(errors,[]);
 } catch(error) { console.error('Browser errors:',errors,await page.evaluate(()=>({calls:window.__workspaceTest.calls.filter(c=>c.args.area==='camera').map(c=>c.args.action).slice(-10),error:document.querySelector('.camera-operator [role=alert]')?.textContent,focus:document.hasFocus(),cam:window.__workspaceTest.camera}))); await page.screenshot({path:join(tmpdir(), 'sourccey-robot-test-failure.png')}); throw error; } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }

@@ -268,7 +268,7 @@ pub(in crate::workspace) async fn voice(
         .as_str()
         .filter(|s| uuid::Uuid::parse_str(s).is_ok())
         .ok_or(CANCELLED)?;
-    if action != "start" {
+    if action != "start" && action != "computer_dictation" {
         return signal(id, action);
     }
     if !whisper::SUPPORTED || body["confirmed"] != true {
@@ -276,6 +276,12 @@ pub(in crate::workspace) async fn voice(
     }
     let _lock = whisper::LOCK.try_lock().map_err(|_| "Whisper is busy.")?;
     let dir = crate::packages::model_root(&app)?.join(whisper::ID);
+    if action == "computer_dictation" {
+        let wav = dictation::computer_wav(body["pcm"].as_str().ok_or(CANCELLED)?)?;
+        whisper::checked(&dir).await?;
+        let text = whisper::transcribe(&dir, wav).await?;
+        return Ok(json!({ "text": text }));
+    }
     *VOICE.lock().map_err(|_| CANCELLED)? = Some(Dictation {
         id: id.into(),
         last: Instant::now(),

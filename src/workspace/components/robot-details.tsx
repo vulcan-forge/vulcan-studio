@@ -1,4 +1,5 @@
 "use client";
+import {useLanReview} from "../hooks/use-host-status";
 import { Pin } from "lucide-react";
 import { CameraDiagnostics, monitorPreview } from "./camera-diagnostics";
 import styles from "./camera-priority.module.css";
@@ -12,7 +13,7 @@ import { ArmPanel } from "./arm-panel";
 import { LidarView } from "./manual-instruments";
 import { useLinkGrace, DriveToolbar, useDriveKeyboard, useDriveDefault, driveLevels } from "./drive-toolbar";
 import { StudioTab, StudioTabButtons } from "./studio-tabs";
-import { RobotLogs, ActivityList } from "./robot-activity";
+import { ActivityList } from "./robot-activity";
 import { SshSettings } from "./ssh-settings";
 import { StartActions } from "./start-actions";
 import { HardwareStatus, Identity, robotIdentity, cameraKeys } from "./station-overview";
@@ -362,7 +363,12 @@ function ConnectedRobotDetails({ w }: { w: Workspace }) {
   const drivers=connection?.hostControl?.drivers;
   const busy=(part:string)=>!!drivers?.[part] && drivers[part]!=="lan";
   const access=robotAccess(capabilities,connection?.hostControl,runtime.fresh);
-  const defaults=access.profile?[]:cameraKeys;
+  // The native SDK omits unhealthy cameras. Keep each physical slot mounted
+  // across missing frames, reordered reports and transport resets.
+  const slots = [
+    ...cameraKeys.map(name => cameras.find(c=>c.name===name) ?? {name,imageAvailable:false}),
+    ...cameras.filter(c=>!cameraKeys.includes(c.name)).sort((a,b)=>a.name.localeCompare(b.name)),
+  ];
   const baseReady=access.available("base") && !busy("base");
   const liftReady=access.available("lift") && !busy("lift");
   const [armed, setArmed] = useState(false);
@@ -381,13 +387,15 @@ function ConnectedRobotDetails({ w }: { w: Workspace }) {
     (!runtime.snapshot?.activeOperation || runtime.snapshot.activeOperation === "camera_teleop");
   const available = ready && !runtime.pending;
   const profiled=!!access.profile;
-  // A profile requires explicit arming for each healthy link. Drop the previous
-  // lock before the new link can attach keyboard or pointer handlers.
+  // Fresh session grants unlock only the controls advertised by the SDK.
+  // A lost link still drops input. Never replay a held key or a motion command.
   const armSession = profiled ? JSON.stringify([w.selected, connection?.linkEpoch]) : null;
   const [previousSession, setPreviousSession] = useState(armSession);
   if (previousSession !== armSession) setPreviousSession(armSession);
   if (armed && profiled && (!ready || previousSession !== armSession)) setArmed(false);
-  useDriveDefault(w.selected, rightOpen && showPad && !access.profile,
+  const granted=profiled && Array.isArray(connection?.hostControl?.studio_parts) && connection.hostControl.studio_enabled!==false &&
+    access.parts.some(part=>connection?.hostControl?.studio_parts?.includes(part) && access.available(part));
+  useDriveDefault(armSession??w.selected, rightOpen && showPad && (!profiled || granted),
     fresh ? connection?.hostControl?.actions_enabled : undefined, ready, setArmed);
   const manual = available && !access.invalid && armed && rightOpen && showPad;
   const drive = useManualDrive(w.selected, manual, speed, error => {
@@ -397,6 +405,16 @@ function ConnectedRobotDetails({ w }: { w: Workspace }) {
   }, connection?.linkEpoch);
 
   const control = connection?.hostControl;
+  const reviewNeeded=!!access.profile?.parts.length && control?.actions_enabled===false &&
+    control.studio_enabled!==false && Array.isArray(control.studio_parts) && control.studio_parts.length===0;
+  const review=useLanReview(reviewNeeded && fresh && rightOpen && section!=="ssh" ? w.selected : null,connection);
+  const restriction = access.invalid ? "Invalid connector profile. Reconnect the robot."
+    : control?.studio_enabled === false ? "LAN control is disabled on the kiosk."
+    : reviewNeeded ? review?.review ? "" : review?.error || (section==="ssh" ? "Return to Controls to start." : "Checking LAN access…")
+    : control?.studio_parts !== undefined && (!Array.isArray(control.studio_parts) ||
+        !access.parts.some(part=>control.studio_parts?.includes(part)))
+      ? "Observation only. Grant parts under Studio access on the kiosk, then start there."
+      : "";
   const quietGap=useLinkGrace(w.selected && JSON.stringify([w.selected,connection?.connectedAt]),
     fresh && connection?.commandReady!==false);
   const interruption=connection?.lastInterruption;
@@ -409,6 +427,7 @@ function ConnectedRobotDetails({ w }: { w: Workspace }) {
   const shortcuts="WASD / arrows drive · Z/X rotate · Q/E lift · Release to stop";
   const hint = quietGap ? shortcuts : !fresh ? "Motion paused · Waiting for live observations"
     : connection?.commandReady === false ? "Control link offline"
+    : restriction ? "Check robot access below."
     : control?.actions_enabled === false ? "Start the robot to drive"
     : control?.owner && control.owner !== "lan" ? "Another controller is driving"
     : runtime.snapshot?.activeOperation ? "Another operation is running"
@@ -442,23 +461,21 @@ function ConnectedRobotDetails({ w }: { w: Workspace }) {
         <div className="robot-link-status"><span><i className={runtime.fresh?"is-live":""}/>{!w.selected?"No robot connected":quietGap || (fresh && connection?.commandReady!==false)?"Connected":"Offline"}</span>{w.selected?<button onClick={w.disconnect}><Unplug size={14}/>Disconnect</button>:<button onClick={()=>{w.setDiscover(true);w.setRightOpen(false);}}>Discover robots<ArrowRight size={14}/></button>}</div>
         {runtime.error&&<p className="robot-error" role="alert">{runtime.error}</p>}
 
-        <SectionTabs desktop value={section} onChange={next=>{setSection(next);setFeed("all");if(next!=="drive" && next!=="teleoperator")setArmed(false);if(next==="drive")setPreview(true)}}><StudioTabButtons tabs={w.studio}/></SectionTabs>
+        <SectionTabs desktop value={section} onChange={next=>{if(showPad)release();setSection(next);setFeed("all");if(next!=="drive" && next!=="teleoperator")setArmed(false);if(next==="drive")setPreview(true)}}><StudioTabButtons tabs={w.studio}/></SectionTabs>
         {w.studio.active && <StudioTab key={w.studio.active.key} tabs={w.studio} telemetry={connection?.observation?.telemetry}
           fresh={fresh} lidar={<LidarView leftPan={connection?.observation?.state?.["left_shoulder_pan.pos"]} rightPan={connection?.observation?.state?.["right_shoulder_pan.pos"]} zoom={w.studio.zoom} value={lidar} fresh={fresh}/>} activity={<ActivityList activity={w.activity}/>}
           camera={name=><CameraFeed key={JSON.stringify([w.selected,name])} id={w.selected!} name={name} active={fresh && !!cameras.find(c=>c.name===name)?.imageAvailable}/>}/>}
-        {section==="settings" && <SshSettings key={String(w.selected)+info.ip} robot={w.selected||""} ip={info.ip}/>}
+        {section==="ssh" && <SshSettings open key={String(w.selected)+info.ip} robot={w.selected||""} ip={info.ip}/>}
         {(section==="cameras"||section==="images")&&<section>
           <div className="robot-driving-heading">
             <select value={feed} aria-label="Camera feed" onChange={e=>setFeed(e.target.value)}><option value="all">All cameras</option>
-              {cameras.map(item=><option key={item.name} value={item.name}>{label(item.name)}</option>)}
+              {slots.map(item=><option key={item.name} value={item.name}>{label(item.name)}</option>)}
             </select>
             {section==="images"&&<button className="robot-subtle" disabled={!runtime.fresh} onClick={()=>setPhoto(v=>v+1)}>Refresh snapshots</button>}
           </div>
-          {!cameras.some(c=>feed==="all"||feed===c.name)&&<p className="robot-note">No matching camera reported.</p>}
+          {!slots.some(c=>feed==="all"||feed===c.name)&&<p className="robot-note">No matching camera reported.</p>}
           {section==="cameras" && <CameraDiagnostics robotId={w.selected!}/>}
-          <div className="robot-camera-grid">{(section==="cameras" && feed==="all"
-            ? [...defaults.map(name => cameras.find(c=>c.name===name) || {name,imageAvailable:false}), ...cameras.filter(c=>!defaults.includes(c.name))]
-            : cameras).filter(c=>feed==="all"||feed===c.name).map(c=>
+          <div className="robot-camera-grid">{slots.filter(c=>feed==="all"||feed===c.name).map(c=>
             <CameraFeed key={JSON.stringify([w.selected,section,c.name,photo])} id={w.selected!} name={c.name} active={runtime.fresh&&c.imageAvailable} still={section==="images"}/>
           )}
             {section==="cameras" && feed==="all" && <LidarView leftPan={connection?.observation?.state?.["left_shoulder_pan.pos"]} rightPan={connection?.observation?.state?.["right_shoulder_pan.pos"]} zoom={w.studio.zoom} value={lidar} fresh={runtime.fresh}/>}
@@ -472,14 +489,16 @@ function ConnectedRobotDetails({ w }: { w: Workspace }) {
             connection={connection}
             gesturesMode={gesturesMode} chooseGestures={mode=>{release();chooseGestures(mode)}}/> : <>
           <div className="drive-head">
-          <div className="robot-driving-heading"><strong>Live view</strong><FollowButton w={w}/>
+          <div className="robot-driving-heading"><strong>Live view</strong>
+            <button className="robot-subtle" onClick={()=>{release();setArmed(false);setFeed("all");setSection("images")}}>Images</button>
+            <FollowButton w={w}/>
             {!w.studio.follow && <button className="robot-subtle" aria-pressed={preview} onClick={()=>setPreview(v=>!v)}>{preview?<Pause size={14}/>:<Play size={14}/>} {preview?"Pause":"Start view"}</button>}
           </div>
           </div>
           {w.studio.follow && rightOpen && <FollowPanel key={w.studio.follow.id+connection?.linkEpoch} w={w}/>}
           {preview && !w.studio.follow && <CameraDiagnostics robotId={w.selected!}/>}
           {preview && !w.studio.follow && <div className="robot-camera-grid">
-            {[...defaults.map(name=>cameras.find(c=>c.name===name)||{name,imageAvailable:false}),...cameras.filter(c=>!defaults.includes(c.name))].map(c=>
+            {slots.map(c=>
               <CameraFeed key={JSON.stringify([w.selected,c.name])} id={w.selected!} name={c.name} priority={feed===c.name} select={setFeed} active={runtime.fresh&&c.imageAvailable}/>)}
             <LidarView leftPan={connection?.observation?.state?.["left_shoulder_pan.pos"]} rightPan={connection?.observation?.state?.["right_shoulder_pan.pos"]} zoom={w.studio.zoom} value={lidar} fresh={runtime.fresh}/>
           </div>}
@@ -518,7 +537,7 @@ function ConnectedRobotDetails({ w }: { w: Workspace }) {
             epoch={connection?.linkEpoch} ready={fresh && !!connection?.linkEpoch}/>}
         </section>}
         {section==="status"&&<section id="robot-status-panel" aria-label="Robot status">
-          <HardwareStatus telemetry={connection?.observation?.telemetry} fresh={fresh || quietGap}/>
+          <HardwareStatus audioHint={runtime.audioHint} telemetry={connection?.observation?.telemetry} fresh={fresh || quietGap}/>
           {quietGap && !fresh && <small>Last hardware reading</small>}
           <details className="robot-connection-details"><summary>Connection details</summary><dl><div><dt>Protocol</dt><dd>{connection?.protocolVersion??"—"}</dd></div><div><dt>Address</dt><dd>{w.active?.ipAddress||"—"}</dd></div><div><dt>Commands / observations</dt><dd>{connection?.commandPort??w.active?.commandPort??"—"} / {connection?.observationPort??w.active?.observationPort??"—"}</dd></div><div><dt>Latest observation</dt><dd>{connection?.lastObservationAt?new Date(connection.lastObservationAt*1000).toLocaleTimeString():"—"}</dd></div>
             <div><dt>Last interruption</dt><dd>{runtime.unavailable?"Desktop read delayed":reason && interruption?
@@ -527,19 +546,15 @@ function ConnectedRobotDetails({ w }: { w: Workspace }) {
         </section>}
         {section==="images" && w.selected && <HarnessPanel key={`harness-${w.selected}`} robotId={w.selected} cameras={cameras} />}
 
-        <div className="studio-power connection-tools">
-          <RobotLogs activity={w.activity} onOpen={drive.release}
-            fault={fresh&&w.selected&&info.ip&&control?.actions_enabled===false&&control.error?.startsWith("Robot rejected command")?
-          {robot:w.selected,ip:info.ip}:undefined}/>
-          {w.selected && section!=="settings" &&
-            <button className="robot-subtle" onClick={()=>{setArmed(false);setSection("settings")}}>SSH settings</button>}
-        </div>
+        {section==="logs" && <ActivityList panel="robot-settings-logs" activity={w.activity}
+          fault={fresh&&w.selected&&info.ip&&control?.actions_enabled===false&&control.error?.startsWith("Robot rejected command")?
+          {robot:w.selected,ip:info.ip}:undefined}/>}
       </div>
-      <StartActions quietGap={quietGap} stopStatus={w.activity.stopStatus} key={String(w.selected)+info.ip} robot={w.selected || ""} ip={info.ip}
+      <StartActions epoch={connection?.linkEpoch} review={reviewNeeded?review?.review:undefined} restriction={restriction} quietGap={quietGap} stopStatus={w.activity.stopStatus} key={String(w.selected)+info.ip} robot={w.selected || ""} ip={info.ip}
         fresh={runtime.fresh && runtime.snapshot?.robotId===w.selected} commandsReady={connection?.commandReady!==false} enabled={connection?.hostControl?.actions_enabled}
         owner={connection?.hostControl?.owner} busy={!!runtime.snapshot?.activeOperation || !!runtime.pending}
         refresh={runtime.refresh}
-        stop={()=>{setArmed(false);drive.release();w.activity.requestStop();void runtime.run("stop_robot")}}/>
+        stop={()=>{void runtime.run("stop_robot");setArmed(false);drive.release();w.activity.requestStop()}}/>
     </aside>
   </>;
 }

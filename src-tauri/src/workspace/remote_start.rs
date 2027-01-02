@@ -1,5 +1,8 @@
 //! Native-only operations. No agent, web relay or generic tool can execute SSH.
 pub(super) mod audio;
+mod native;
+mod standby;
+pub(super) use standby::interrupt;
 use super::*;
 use russh::{
     client,
@@ -103,21 +106,17 @@ async fn login(
     }
     Ok(Ok((session, fingerprint)))
 }
-async fn run(session: Session, start: bool) -> Result<Value, String> {
-    tokio::time::timeout(Duration::from_secs(if start { 28 } else { 8 }), async {
-        let mut channel = session
-            .channel_open_session()
-            .await
-            .map_err(|_| "SSH channel unavailable.")?;
-        let cmd = if start {
-            "robot-control start --json"
-        } else {
-            "robot-control status --json"
-        };
+async fn exchange(session: &Session, cmd: &'static str, input: Option<&[u8]>, seconds: u64) -> Result<Value, String> {
+    tokio::time::timeout(Duration::from_secs(seconds), async {
+        let mut channel = session.channel_open_session().await.map_err(|_| "SSH channel unavailable.")?;
         channel
             .exec(true, cmd)
             .await
             .map_err(|_| "Robot control unavailable.")?;
+        if let Some(bytes) = input {
+            channel.data(bytes).await.map_err(|_| "Robot request unconfirmed.")?;
+            channel.eof().await.map_err(|_| "Robot request unconfirmed.")?;
+        }
         let mut output = Vec::new();
         let mut success = false;
         while let Some(msg) = channel.wait().await {
@@ -132,22 +131,22 @@ async fn run(session: Session, start: bool) -> Result<Value, String> {
                 _ => {}
             }
         }
-        let result: Value =
-            serde_json::from_slice(&output).map_err(|_| "Check robot-control on the robot.")?;
-        if !success
-            || result.get("actions_enabled").is_none()
-            || (start && result["actions_enabled"] != true)
-        {
-            return Err("Check robot status.".into());
-        }
-        if !start {
-            // Never pass remote logs, command output or permissions through to the UI.
-            return Ok(json!({"actionsEnabled":result["actions_enabled"].as_bool()}));
-        }
-        Ok(json!({"accepted":true}))
+        if !success { return Err("Check robot status.".into()); }
+        serde_json::from_slice(&output).map_err(|_| "Check robot-control on the robot.".into())
     })
     .await
     .map_err(|_| "Check robot status.")?
+}
+
+async fn run(session: Session, start: bool) -> Result<Value, String> {
+    if start {
+        let result = exchange(&session, "robot-control start --json", None, 28).await?;
+        if result["actions_enabled"] != true { return Err("Check robot status.".into()); }
+        return Ok(json!({"accepted":true}));
+    }
+    let result = exchange(&session, "robot-control status --json", None, 8).await?;
+    let enabled = result["actions_enabled"].as_bool().ok_or("Check robot status.")?;
+    Ok(json!({"actionsEnabled":enabled}))
 }
 
 // Diagnostic data stays in the native process. Only fixed categories for
@@ -217,6 +216,10 @@ pub(super) async fn settings(token: &str, body: Value) -> Result<Value, String> 
             json!({"saved":old.is_some(),"user":old.as_ref().and_then(|o|o["user"].as_str()).unwrap_or("sourccey")}),
         );
     }
+    if body["op"] == "forget" || body["op"] == "save" {
+        standby::clear(&id);
+        interrupt(&id);
+    }
     if body["op"] == "forget" {
         if old.is_some() {
             tokio::task::spawn_blocking(move || {
@@ -230,22 +233,33 @@ pub(super) async fn settings(token: &str, body: Value) -> Result<Value, String> 
         return Ok(json!({"saved":false,"user":"sourccey"}));
     }
     let snapshot =
-        registry::browser_tool(token, "get_robot_observations", &json!({"robot_id":id})).await;
+        registry::browser_tool(token, "get_robot_capabilities", &json!({"robot_id":id,"joint_feedback":true})).await;
     if snapshot["executionTransport"] != true
         || snapshot["reportedRobot"]["ipAddress"] != ip.to_string()
         || snapshot["connection"]["ipAddress"] != ip.to_string()
     {
         return Err("Reconnect this robot.".into());
     }
-    if body["op"] == "start_status" {
-        // SSH can confirm Start even when the LAN channel is observation-only.
-        // Diagnose that mismatch without using SSH to grant motion or retry Start.
-        check(&snapshot, &ip.to_string())?;
-        let saved = old.ok_or("No saved robot login.")?;
+    if matches!(body["op"].as_str(), Some("start_status" | "audio_status" | "lan_status")) {
+        if body["op"] == "start_status" {
+            check(&snapshot, &ip.to_string())?;
+        } else {
+            native::link(&snapshot, &body)?;
+        }
+        let saved = old.ok_or("No saved robot login. Open Settings → Robot SSH.")?;
+        if body["op"] == "lan_status" {
+            let link = standby::acquire(ip, &body, &saved).await?;
+            let result = native::preflight(&link.session, &snapshot).await?;
+            standby::keep(link);
+            return Ok(result);
+        }
         let pin = saved["pin"].as_str().filter(|p| !p.is_empty()).ok_or("Verify the saved host key.")?;
         let (session, _) = login(ip, saved["user"].as_str().unwrap_or(""),
             saved["password"].as_str().unwrap_or(""), pin).await?.map_err(|_| "Check the saved host key.")?;
-        return run(session, false).await;
+        return match body["op"].as_str() {
+            Some("audio_status") => native::audio_presence(&session).await,
+            _ => run(session, false).await,
+        };
     }
     if body["op"] == "motor_log" {
         check(&snapshot, &ip.to_string()).map_err(|_| "Wait for a connected, idle robot with actions off.")?;
@@ -312,6 +326,22 @@ fn check(snapshot: &Value, expected_ip: &str) -> Result<Ipv4Addr, String> {
     {
         return Err("Start requires a fresh, idle LAN robot with actions off.".into());
     }
+    // A stopped native host clears its grants. Start requests a new session
+    // only after verification over the saved, pinned SSH connection.
+    let parts = &c["observation"]["telemetry"]["capabilities"]["connector"]["parts"];
+    if host["studio_enabled"] == false
+        || host.get("studio_parts").is_some_and(|grants| {
+            !grants.as_array().is_some_and(|items| {
+                if items.is_empty() { return native::profile(snapshot).is_ok(); }
+                items.iter().any(|item| {
+                    matches!(item.as_str(), Some("base" | "lift" | "left" | "right"))
+                        && parts.as_array().is_none_or(|allowed| allowed.contains(item))
+                })
+            })
+        })
+    {
+        return Err("Observation only. Check LAN control and Studio access on the kiosk.".into());
+    }
     Ok(ip)
 }
 
@@ -321,11 +351,15 @@ pub(super) async fn start(token: &str, body: &Value) -> Result<Value, String> {
         .try_lock()
         .map_err(|_| "Another start request is pending.")?;
     let id = body["robot"].as_str().ok_or("Select a robot first.")?;
+    standby::cancellable(id, start_checked(token, body, id)).await
+}
+
+async fn start_checked(token: &str, body: &Value, id: &str) -> Result<Value, String> {
     if body["confirmed"] != true {
         return Err("Confirm startup first.".into());
     }
     let snapshot =
-        registry::browser_tool(token, "get_robot_observations", &json!({"robot_id":id})).await;
+        registry::browser_tool(token, "get_robot_capabilities", &json!({"robot_id":id,"joint_feedback":true})).await;
     let ip = check(&snapshot, body["ip"].as_str().unwrap_or_default())?;
     if camera_teleop::occupied(id).await {
         return Err("Stop Teleoperator first.".into());
@@ -334,26 +368,41 @@ pub(super) async fn start(token: &str, body: &Value) -> Result<Value, String> {
     let credentials = tokio::task::spawn_blocking(move || load(ip, &robot))
         .await
         .map_err(|_| "SSH unavailable.")??;
+    let native_start = native::needs_grants(&snapshot);
+    if native_start {
+        native::link(&snapshot, body)?;
+        if credentials.is_none() { return Err("Set up Robot SSH to start.".into()); }
+    }
     if let Some(saved) = credentials {
-        let pin = saved["pin"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or("Check SSH settings.")?;
-        let (session, _) = login(
-            ip,
-            saved["user"].as_str().unwrap_or(""),
-            saved["password"].as_str().unwrap_or(""),
-            pin,
-        )
-        .await?
-        .map_err(|_| "Check SSH settings.")?;
+        enum Transport {
+            Native(standby::Verified),
+            Legacy(Session),
+        }
+        let transport = if native_start {
+            Transport::Native(standby::acquire(ip, body, &saved).await?)
+        } else {
+            let pin = saved["pin"].as_str().filter(|s| !s.is_empty()).ok_or("Check SSH settings.")?;
+            Transport::Legacy(login(ip, saved["user"].as_str().unwrap_or(""),
+                saved["password"].as_str().unwrap_or(""), pin).await?.map_err(|_| "Check SSH settings.")?.0)
+        };
         let latest =
-            registry::browser_tool(token, "get_robot_observations", &json!({"robot_id":id})).await;
+            registry::browser_tool(token, "get_robot_capabilities", &json!({"robot_id":id,"joint_feedback":true})).await;
         check(&latest, &ip.to_string())?;
         if camera_teleop::occupied(id).await {
             return Err("Stop Teleoperator first.".into());
         }
-        return run(session, true).await;
+        if native::needs_grants(&latest) != native_start {
+            return Err("Robot access changed. Review Start again.".into());
+        }
+        return match transport {
+            Transport::Native(link) => {
+                native::link(&latest, body)?;
+                let result = native::start(&link.session, &latest, body).await?;
+                standby::keep(link);
+                Ok(result)
+            }
+            Transport::Legacy(session) => run(session, true).await,
+        };
     }
     // Existing key-based OpenSSH fallback.
     let mut cmd = tokio::process::Command::new("ssh");
@@ -419,6 +468,9 @@ mod tests {
                 json!({"actions_enabled":false,"owner":"cloud"}),
             ),
             ("hostControl", json!({"actions_enabled":true})),
+            ("hostControl", json!({"actions_enabled":false,"studio_enabled":false})),
+            ("hostControl", json!({"actions_enabled":false,"studio_parts":[]})),
+            ("hostControl", json!({"actions_enabled":false,"studio_parts":["invalid"]})),
         ] {
             let mut changed = v.clone();
             changed["connection"][field] = value;

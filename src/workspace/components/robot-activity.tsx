@@ -1,7 +1,6 @@
 "use client";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {invoke} from "@tauri-apps/api/core";
-import { ScrollText } from "lucide-react";
 
 type Entry = { at: number; event: string };
 const labels: Record<string, string> = {
@@ -88,17 +87,6 @@ function CheckMotorLog({robot,ip}:FaultLink){
     <button type="button" disabled={reading} onClick={()=>void check()}>{reading?"Checking…":"Check motor log"}</button>
     <p role="status">{detail||"Read recent host errors using saved SSH."}</p>
   </section>;
-}
-export function RobotLogs({activity, onOpen,fault}: {activity:ReturnType<typeof useRobotActivity>; onOpen:()=>void;fault?:FaultLink}) {
-  const [open,setOpen] = useState(false);
-  const panel = useId();
-  return <>
-    <button className="studio-logs" type="button" aria-label="Robot logs" aria-expanded={open}
-      aria-controls={panel} onClick={() => { if (!open) onOpen(); setOpen(!open); }}>
-      <ScrollText size={15}/>Logs
-    </button>
-    {open && <ActivityList activity={activity} panel={panel} fault={fault}/>}
-  </>;
 }
 export function ActivityList({activity,panel,fault}:{activity:ReturnType<typeof useRobotActivity>;panel?:string;fault?:FaultLink}) {
   return <div id={panel} className="studio-log-pane" role="region" aria-label="Recent robot activity" tabIndex={0}>

@@ -1,6 +1,6 @@
 "use client";
 import {useId,useState,type ReactNode} from "react";
-import {Activity,Bot,BrainCircuit,ChevronDown,Gamepad2,Network,Plus,Settings2,SquarePen,Workflow} from "lucide-react";
+import {Bot,BrainCircuit,ChevronDown,Network,Plus,Settings2,SquarePen,Workflow} from "lucide-react";
 import {Hardware} from "./hardware";
 import {SidebarSection} from "./sidebar-section";
 import type {Fleet} from "../lib/fleets";
@@ -12,7 +12,6 @@ type NavigationProps={
   robots:RobotLink[];
   selected:string|null;
   fleets:Fleet[];
-  onView?:(view:string)=>void;
   onSelect:(id:string)=>void;
   onNewChat:()=>void;
   history:ReactNode;
@@ -24,27 +23,24 @@ type NavigationProps={
   onSettings:()=>void;
 };
 
-function RobotRow({robot,active,onView,onSelect}:{
-  robot:RobotLink;active:boolean;onView?:NavigationProps["onView"];onSelect:NavigationProps["onSelect"];
-}){
-  const [expanded,setExpanded]=useState(true);
-  const id=useId();
-  return <div className="side-robot">
-    <div className="side-target" data-active={active}>
-      <button type="button" className="connected-row" aria-current={active?"true":undefined}
-        title={[robot.name,robot.ip].filter(Boolean).join(" · ")} onClick={()=>onSelect(robot.id)}>
-        <i aria-hidden="true"/><span>{robot.name}{robot.ip&&<small>{robot.ip}</small>}</span>
-      </button>
-      {active&&onView&&<button className="side-toggle" title="Show or hide robot shortcuts" aria-label={"Shortcuts for "+robot.name}
-        aria-controls={id} aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>
-        <ChevronDown className="side-chevron" size={14}/>
-      </button>}
-    </div>
-    {active&&onView&&<div className="side-children" id={id} hidden={!expanded}>
-      <button onClick={()=>onView("drive")}><Gamepad2 size={15}/>Controls</button>
-      <button onClick={()=>onView("status")}><Activity size={15}/>Status</button>
-      <button onClick={()=>onView("settings")}><Settings2 size={15}/>Robot settings</button>
-    </div>}
+function ActiveRobot({robots,selected,onSelect}:Pick<NavigationProps,"robots"|"selected"|"onSelect">){
+  const active=robots.find(robot=>robot.id===selected);
+  if(!robots.length)return null;
+  return <div className="side-target" data-active={!!active}>
+    {active&&<button type="button" className="connected-row" aria-current="true"
+      title={[active.name,active.ip].filter(Boolean).join(" · ")} onClick={()=>onSelect(active.id)}>
+      <i aria-hidden="true"/><span>{active.name}{active.ip&&<small className="robot-ip">{active.ip}</small>}</span>
+    </button>}
+    {(!active||robots.length>1)&&<label className="robot-switch" title="Switch robot">
+      {!active&&<span>Choose a robot</span>}
+      <ChevronDown size={14} aria-hidden="true"/>
+      <select aria-label="Switch robot" value={active?.id??""} onChange={event=>onSelect(event.target.value)}>
+        {!active&&<option disabled value="">Choose a robot</option>}
+        {robots.map(robot=><option key={robot.id} value={robot.id}>
+          {[robot.name,robot.ip].filter(Boolean).join(" · ")}
+        </option>)}
+      </select>
+    </label>}
   </div>;
 }
 
@@ -75,7 +71,7 @@ function FleetRow({fleet,robots,onFleet}:{fleet:Fleet;robots:RobotLink[];onFleet
   </div>;
 }
 
-export function SimpleNavigation({agent,robots,selected,fleets,onView,onSelect,onNewChat,history,missions,
+export function SimpleNavigation({agent,robots,selected,fleets,onSelect,onNewChat,history,missions,
   onLLMs,onFleet,onNewFleet,onRobots,onSettings}:NavigationProps){
   return <div className="simple-navigation">
     {robots.length>0&&<button className="side-new-chat" onClick={onNewChat}>
@@ -83,7 +79,7 @@ export function SimpleNavigation({agent,robots,selected,fleets,onView,onSelect,o
     </button>}
     <nav aria-label="Workspace sections">
       <SidebarSection title="Robots" icon={Bot}>
-        {robots.map(robot=><RobotRow key={robot.id} robot={robot} active={robot.id===selected} onSelect={onSelect} onView={onView}/>)}
+        <ActiveRobot robots={robots} selected={selected} onSelect={onSelect}/>
         <button className="side-add" onClick={onRobots}><Plus size={15}/>Connect a robot</button>
       </SidebarSection>
       <SidebarSection title="Fleets" icon={Network}>

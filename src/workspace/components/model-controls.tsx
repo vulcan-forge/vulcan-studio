@@ -24,20 +24,31 @@ export function ModelControls({ model, value, change, apply, disabled }: {
   apply: () => void;
   disabled: boolean;
 }) {
+  const levels = model.efforts ?? [];
+  const index = Math.max(0, levels.indexOf(value.effort ?? model.defaultEffort ?? ""));
+  const current = levels[index];
+  const position = 100 * index / Math.max(1, levels.length - 1);
   return (
     <div className="codex-controls">
       <div className="codex-settings-title">
         <strong>{modelName(model.name)}</strong>
         <button type="button" disabled={disabled} onClick={apply}>Apply</button>
       </div>
-      {!!model.efforts?.length && (
-        <label>Reasoning effort
-          <select value={value.effort} disabled={disabled}
-            onChange={e => change({ ...value, effort: e.target.value })}>
-            {model.efforts.map(level =>
-              <option key={level} value={level}>{effortName(level)}{level === model.defaultEffort ? " (default)" : ""}</option>)}
-          </select>
-        </label>
+      {current && (
+        <div className="effort-control">
+          <label>
+            <span>Reasoning effort</span>
+            <strong>{effortName(current)}{current === model.defaultEffort && <small> · Default</small>}</strong>
+            <input type="range" aria-label="Reasoning effort" aria-valuetext={effortName(current)}
+              min={0} max={levels.length-1} step={1} value={index} disabled={disabled || levels.length===1}
+              style={{background: "linear-gradient(to right,#ff9750 "+position+"%,#344252 "+position+"%)"}}
+              onChange={e=>change({...value, effort:levels[e.currentTarget.valueAsNumber]})}/>
+          </label>
+          {levels.length>1 && <div className="effort-scale" aria-hidden="true">
+            <span>{effortName(levels[0])}</span>
+            <span>{effortName(levels.at(-1))}</span>
+          </div>}
+        </div>
       )}
       {model.supportsFast && (
         <div className="codex-fast">

@@ -1,7 +1,8 @@
 "use client";
 
 import {invoke, isTauri} from "@tauri-apps/api/core";
-import {AudioLines, ChevronDown, Check, Download, Mic, Square, X} from "lucide-react";
+import {useComputerMic} from "./computer-mic";
+import {Bot, AudioLines, ChevronDown, Check, Download, Mic, Square, X} from "lucide-react";
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from "react";
 import "./voice-input.css";
 import {cameraLabel,capture,spokenCamera,type Snapshot} from "./agent-vision";
@@ -23,8 +24,8 @@ const labels = {fleet:"Fleet command",searching:"Looking for a person",armMoving
 const voice = <T,>(action:string,id:string,extra?:object)=>invoke<T>("voice_input",{action,body:{id,...extra}});
 
 // Both entry points use one native package and installation lock.
-export function VoicePackage({record,connected,onChange,conversation}:{
-  conversation?:boolean;
+export function VoicePackage({record,connected,onChange,conversation,computer}:{
+  computer?:boolean; conversation?:boolean;
   record?:()=>void; connected?:boolean; onChange?:()=>Promise<void>;
 }){
   const [status,setStatus]=useState<Status>();
@@ -61,10 +62,10 @@ export function VoicePackage({record,connected,onChange,conversation}:{
         <button type="button" onClick={()=>void whisper("cancel").catch(e=>setError(String(e)))}>Cancel</button>
         <progress aria-label="Whisper download" max={status.total} value={status.bytes}/>
       </div>:!status.installed?<>
-        {record && <small>English dictation on this computer. No GPU required.</small>}
+        {record && <small>Audio is transcribed on this computer.</small>}
         <button type="button" className="voice-primary" disabled={!!busy} onClick={()=>void run("install")}><Download size={14}/> Install Whisper Base · 150 MB</button>
       </>:<>
-        {record && <small>{connected?conversation?"Nearby speech is sent automatically. Replies play aloud.":"Uses the robot mic for up to 20 seconds. Review your draft before sending.":"Connect a robot to dictate."}</small>}
+        {record && <small>{computer?"Use this computer’s microphone for up to 20 seconds. Review before sending.":connected?conversation?"Nearby speech is sent automatically. Replies play aloud.":"Uses the robot mic for up to 20 seconds. Review your draft before sending.":"Connect a robot to dictate."}</small>}
         <div className="voice-actions">
           {record?<button type="button" className="voice-primary" disabled={!connected||!!busy} onClick={record}><Mic size={14}/>{conversation?"Start conversation":"Record"}</button>:
             <span className="voice-ready"><Check size={14}/>Installed</span>}
@@ -82,8 +83,37 @@ export function VoicePackage({record,connected,onChange,conversation}:{
   </div>;
 }
 
-function Waveform({levels}:{levels:number[]}){
-  return <div className="voice-graph" aria-label="Robot microphone level" role="img">
+// Meter the same stream being recorded. No second mic or speaker connection.
+function ComputerWaveform({source}:{source:MediaStream}){
+  const [levels,plot]=useState<number[]>([]);
+  useEffect(()=>{
+    const context=new AudioContext();
+    const analyser=context.createAnalyser();
+    analyser.fftSize=2048;
+    const input=context.createMediaStreamSource(source);
+    input.connect(analyser);
+    void context.resume().catch(()=>{});
+    const samples=new Float32Array(analyser.fftSize);
+    const timer=window.setInterval(()=>{
+      analyser.getFloatTimeDomainData(samples);
+      let power=0;
+      for(const sample of samples)power+=sample*sample;
+      const db=10*Math.log10(Math.max(1e-9,power/samples.length));
+      plot(previous=>[...previous.slice(-39),levelHeight(db)]);
+    },70);
+    return ()=>{
+      window.clearInterval(timer);
+      input.disconnect();
+      void context.close();
+    };
+  },[source]);
+  return <Waveform levels={levels} computer/>;
+}
+
+const levelHeight=(db:number)=>Math.max(0,Math.min(1,(db+65)/55));
+
+function Waveform({levels,computer}:{levels:number[];computer?:boolean}){
+  return <div className="voice-graph" aria-label={computer?"Computer microphone level":"Robot microphone level"} role="img">
     {Array.from({length:40},(_,i)=><i key={i} style={{height:3+Math.round((levels[levels.length-40+i]||0)*29)}}/>)}
   </div>;
 }
@@ -94,7 +124,14 @@ type Options={fleets:Fleets;saveShort:(()=>void)|undefined;classify:(text:string
 export function useVoiceInput({fleets,saveShort,classify,motion,cameras,vision,refresh,robot,name,epoch,transport,ready,speak,scope,draft,setDraft,disabled,agent,turn,abort}:Options){
   const [open,setOpen]=useState(false);
   const [menu,setMenu]=useState(false);
-  const [conversation,choose]=useState(false);
+  const connected=!!robot&&!!epoch;
+  const [computer,setComputer]=useState(!connected);
+  const local=useComputerMic(scope,draft,setDraft);
+  const [voiceRobot,setVoiceRobot]=useState(connected ? robot : "");
+  if (voiceRobot !== (connected ? robot : "")) {
+    setVoiceRobot(connected ? robot : "");
+    setComputer(!connected);
+  }
   const [stage,setStage]=useState<Stage>();
   const [hands,setHands]=useState(false);
   const [levels,plot]=useState<number[]>([]);
@@ -218,17 +255,15 @@ export function useVoiceInput({fleets,saveShort,classify,motion,cameras,vision,r
       document.removeEventListener("visibilitychange",hide);
     };
   },[open,menu,cancel]);
-  async function start(auto:boolean){
+  async function start(){
     if(disabled||session.current||!document.hasFocus()||document.hidden)return;
     setInFocus(true);
     const key=crypto.randomUUID();
-    session.current=key;background.current=auto;setMenu(false);setOpen(true);setError("");setHands(auto);plot([]);
-    const alive=()=>session.current===key && (auto ||
-      (document.hasFocus()&&!document.hidden&&!document.querySelector('dialog[open],[aria-modal="true"]')));
+    session.current=key;background.current=true;setMenu(false);setOpen(true);setError("");setHands(true);plot([]);
+    const alive=()=>session.current===key;
     const wait=(ms:number)=>voice("wait",key,{ms});
     const unlocked=async()=> (await voice<{unlocked:boolean}>("session",key)).unlocked;
     async function waitForUnlock(){
-      if(!auto)return;
       while(alive() && !(await unlocked())){
         if(!alive())return;
         setStage("locked");
@@ -241,9 +276,8 @@ export function useVoiceInput({fleets,saveShort,classify,motion,cameras,vision,r
         await waitForUnlock();
         if(!alive())return;
         if(current.current.ready && current.current.epoch)return;
-        if(!auto && performance.now()-started>=2500)throw Error("Waiting for the robot. Try again.");
-        if(auto && performance.now()-started>=1000)setStage("waiting");
-        await wait(auto?250:80);
+        if(performance.now()-started>=1000)setStage("waiting");
+        await wait(250);
       }
     }
     // Only the very next successful listening turn can supply a missing side.
@@ -268,7 +302,7 @@ export function useVoiceInput({fleets,saveShort,classify,motion,cameras,vision,r
       const api=current.current.motion;
       api.heard(text);
       if(!plan)return api.seconds?feedback("Please say one move at a time, like move forward a tiny bit.",false):
-        feedback("Voice movement is off. Enable it in Tools under Permissions, then ask again.");
+        feedback("Voice movement is off. Enable it in Settings under Tools and Permissions, then ask again.");
       if(typeof plan==="string")return feedback(plan);
       // Announce manual review while showing the card. Wait for playback
       // before accepting a click, never queue a move behind speaker I/O.
@@ -340,7 +374,7 @@ export function useVoiceInput({fleets,saveShort,classify,motion,cameras,vision,r
       if(!alive()||!panel.current){cancel();return;}
       // The normal UI poll sleeps when hidden. Keep the selected robot's
       // telemetry current without starting camera feeds or renewing input.
-      if(auto&&(document.hidden||!current.current.ready)&&!refreshing&&performance.now()>=nextRead){
+      if((document.hidden||!current.current.ready)&&!refreshing&&performance.now()>=nextRead){
         nextRead=performance.now()+1000;refreshing=true;
         void current.current.refresh().catch(()=>{}).finally(()=>{refreshing=false;});
       }
@@ -358,7 +392,7 @@ export function useVoiceInput({fleets,saveShort,classify,motion,cameras,vision,r
       if(!id)return;
       // A command link can change while the microphone transport survives.
       // Start a new recording instead of accepting an obsolete motion ticket.
-      if(auto && recordingMotion && interrupted.current!==id){
+      if(recordingMotion && interrupted.current!==id){
         const live=current.current.motion.capture();
         if(recordingGeneration.current!==live.generation && (recordingGeneration.current!==null || live.eligible)){
           interrupted.current=id;
@@ -370,7 +404,7 @@ export function useVoiceInput({fleets,saveShort,classify,motion,cameras,vision,r
       try{
         const state=await voice<{stage:Stage;finish:boolean;db:number}>("pulse",id);
         if(request.current!==id||!alive())return;
-        if(state.stage==="listening")plot(prev=>[...prev.slice(-39),Math.max(0,Math.min(1,((state.db??-90)+65)/55))]);
+        if(state.stage==="listening")plot(prev=>[...prev.slice(-39),levelHeight(state.db??-90)]);
         setStage(state.finish&&state.stage!=="transcribing"?"finishing":state.stage);
       }catch{/* Start owns terminal errors. */}
     };
@@ -386,8 +420,8 @@ export function useVoiceInput({fleets,saveShort,classify,motion,cameras,vision,r
       const pkg=await whisper<Status>("status");
       if(!alive()||!pkg.installed)return;
       if(!robot)throw Error("Connect a robot first.");
-      if(auto&&(!agent||draft))throw Error(draft?"Clear the draft before starting a conversation.":"Select an agent and enable robot tools first.");
-      if(auto)current.current.motion.prepare(current.current.cameras.has([voiceArmsKey]));
+      if((!agent||draft))throw Error(draft?"Clear the draft before starting a conversation.":"Select an agent and enable robot tools first.");
+      current.current.motion.prepare(current.current.cameras.has([voiceArmsKey]));
       void heartbeat().catch(()=>{if(session.current===key)cancel();});
       let failures=0;
       do{
@@ -408,11 +442,10 @@ export function useVoiceInput({fleets,saveShort,classify,motion,cameras,vision,r
         request.current=id;
         let text:string;
         try{
-          ({text}=await voice<{text:string}>("start",id,{robot,epoch:current.current.epoch,confirmed:true,conversation:auto}));
+          ({text}=await voice<{text:string}>("start",id,{robot,epoch:current.current.epoch,confirmed:true,conversation:true}));
         }catch(error){
           if(!alive())return;
           request.current="";
-          if(!auto)throw error;
           // A quiet listening window or OS lock is not an end-of-session command.
           if(/Windows session locked|No complete phrase detected|No clear speech|No speech detected/.test(String(error))){
             await wait(400);continue;
@@ -430,13 +463,6 @@ export function useVoiceInput({fleets,saveShort,classify,motion,cameras,vision,r
         request.current="";
         if(interrupted.current===id)continue;
         failures=0;
-        if(!auto){
-          const next=draft+(draft&&!/\s$/.test(draft)?" ":"")+text;
-          if(next.length>4000)throw Error("Draft too long. Shorten it and dictate again.");
-          setDraft(next);setOpen(false);
-          requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus());
-          return;
-        }
         if(/^(?:stop listening|end conversation|stop conversation)[.!?]*$/i.test(text.trim())){cancel();return;}
         if(!(await unlocked()))continue;
         if(!alive())return;
@@ -692,10 +718,10 @@ export function useVoiceInput({fleets,saveShort,classify,motion,cameras,vision,r
         pending.current=false;
         if(!again){setOpen(false);return;}
         await wait(550);
-      }while(auto&&alive());
+      }while(alive());
     }catch(e){if(alive())setError(String(e instanceof Error?e.message:e));}
     finally{
-      if(session.current===key){if(auto)current.current.motion.end();session.current="";background.current=false;request.current="";pending.current=false;setStage(undefined);setHands(false);}
+      if(session.current===key){current.current.motion.end();session.current="";background.current=false;request.current="";pending.current=false;setStage(undefined);setHands(false);}
     }
   }
   function finish(){
@@ -703,29 +729,48 @@ export function useVoiceInput({fleets,saveShort,classify,motion,cameras,vision,r
     setStage("finishing");
     void voice("finish",request.current).catch(()=>{});
   }
-  const connected=!!robot&&!!epoch;
-  return {busy:!!stage,transcript,submit,
-    button:<div className="voice-buttons">
-      <button ref={mic} type="button" className="voice-mic" data-conversation={conversation} data-live={!!stage}
-        title={hands?"End conversation":stage?"Finish dictation":conversation?"Start conversation":"Dictate with the robot microphone"}
-        aria-label={hands?"End conversation":stage?"Finish dictation":conversation?"Start conversation":"Robot microphone"}
-        disabled={!stage&&disabled||!!stage&&!hands&&stage!=="listening"}
-        onClick={()=>hands?cancel():stage?finish():void start(conversation)}>
-        {stage?<Square size={14} fill="currentColor"/>:conversation?<AudioLines size={18}/>:<Mic size={17}/>}
+  const busy = !!stage || !!local.phase;
+  const label = computer ? local.phase ? "Finish computer dictation" : "Computer microphone"
+    : hands ? "End conversation" : "Start conversation";
+  function selectMode(mode: "computer" | "conversation") {
+    local.cancel();
+    setComputer(mode === "computer");
+    setMenu(false);
+  }
+  return {busy,transcript,submit,
+    button:<div className="voice-buttons" data-robot={!computer}>
+      <button ref={mic} type="button" className="voice-mic" data-conversation={!computer} data-live={busy}
+        title={computer ? label : name+" microphone · "+label}
+        aria-label={label}
+        disabled={computer ? local.phase ? local.phase!=="Listening" : disabled : !stage&&(!connected||disabled)||!!stage&&!hands&&stage!=="listening"}
+        onClick={()=>{
+          setMenu(false);
+          if(computer) return local.phase ? local.finish() : void local.start();
+          if(hands) cancel();
+          else void start();
+        }}>
+        {busy?<Square size={14} fill="currentColor"/>:computer?<Mic size={18}/>:<Bot size={19}/>}
       </button>
-      {!stage&&<button type="button" aria-label="Voice mode" aria-expanded={menu} className="voice-options" title="Choose voice mode" disabled={disabled}
-        onClick={()=>{setOpen(false);setMenu(v=>!v)}}><ChevronDown size={13}/></button>}
+      {!busy&&connected&&<button type="button" aria-label="Voice mode" aria-expanded={menu} className="voice-options" title="Choose microphone and voice mode" disabled={disabled}
+        onClick={()=>{local.cancel();setOpen(false);setMenu(v=>!v)}}><ChevronDown size={13}/></button>}
     </div>,
     panel:menu?<section ref={panel} className="voice-panel voice-modes" aria-label="Voice mode selection">
-      <button type="button" aria-pressed={!conversation} onClick={()=>{choose(false);setMenu(false)}}>
-        <Mic size={17}/><span>Dictation<small>Add speech to your draft</small></span>{!conversation&&<Check size={16}/>}
+      <button type="button" aria-pressed={computer} onClick={()=>selectMode("computer")}>
+        <Mic size={17}/><span>Dictation<small>Computer mic · Review before sending</small></span>{computer&&<Check size={16}/>}
       </button>
-      <button type="button" aria-pressed={conversation} onClick={()=>{choose(true);setMenu(false)}}>
-        <AudioLines size={17}/><span>Conversation<small>Send speech from the robot microphone and device readings to {agent||"your agent"}. Replies play aloud even when minimized.</small></span>{conversation&&<Check size={16}/>}
+      <button type="button" aria-pressed={!computer} onClick={()=>selectMode("conversation")}>
+        <Bot size={17}/><span>Robot conversation<small>Robot mic · Speech and readings go to {agent||"your agent"}. Replies play aloud, even when minimized.</small></span>{!computer&&<Check size={16}/>}
       </button>
+    </section>:computer ? (local.phase || local.error || local.setup) && <section className="voice-panel" aria-label="Computer dictation">
+      <div className="voice-title"><Mic size={16}/><strong>Computer microphone</strong>
+        <span role="status">{local.error || local.phase}</span>
+        <button type="button" aria-label="Cancel computer dictation" onClick={local.cancel}><X size={15}/></button>
+      </div>
+      {local.phase==="Listening" && local.source && <ComputerWaveform source={local.source}/>}
+      {local.setup && <VoicePackage computer connected={!disabled} record={()=>void local.start()}/>}
     </section>:open&&hands&&stage?<section ref={panel} className="voice-panel voice-conversation" aria-label="Voice input" data-stage={stage}>
       <div className="voice-title">
-        <AudioLines size={16}/><strong title="Listening through the robot microphone">Conversation</strong>
+        <AudioLines size={16}/><strong title="Listening through the robot microphone">Conversation · Robot mic</strong>
         <span role="status">{labels[stage]}{stage==="listening"&&<>
           {cameras.has([voiceArmsKey])?" · Voice arms on":""}
           {!inFocus&&(motion.seconds||cameras.has([voiceArmsKey]))?" · Background enabled":""}
@@ -780,7 +825,7 @@ export function useVoiceInput({fleets,saveShort,classify,motion,cameras,vision,r
         <span role="status">{labels[stage]}</span>
         {stage==="listening"&&<button type="button" className="voice-primary" onClick={finish}>Done</button>}
       </div><small>Whisper Base · CPU · Draft only · 20 s max</small></>:
-        <VoicePackage connected={connected&&!disabled} record={()=>void start(conversation)} conversation={conversation}/>}
+        <VoicePackage connected={connected&&!disabled} record={()=>void start()} conversation/>}
       {error&&<small role="alert">{error}</small>}
     </section>};
 }

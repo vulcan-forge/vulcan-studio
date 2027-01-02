@@ -26,16 +26,17 @@
 .voice-package summary{cursor:pointer}
 .package-entry>.voice-package{margin-top:10px}
 
-.voice-buttons{display:flex;align-items:center;margin-left:auto;gap:1px}
+.voice-buttons{display:flex;align-items:center;margin-left:0;gap:1px;flex:none}
 .workspace .composer-bottom .voice-buttons+.send-button,.composer-bottom .voice-buttons .voice-mic{margin-left:0}
 .composer-bottom .voice-options{background:transparent;color:#b8c5da;border:none;padding:5px 2px;border-radius:6px;display:grid;place-items:center}
 .composer-bottom .voice-options:hover{background:#223044;color:white}
 .voice-graph{height:44px;display:flex;align-items:center;gap:3px}
-.voice-graph i{background:#81ddc3;flex:1;border-radius:6px;transition:height .12s linear}
+.voice-graph i{background:linear-gradient(#b6f8df,#4fbba8);flex:1;border-radius:6px;transition:height .12s linear}
 .voice-panel{max-height:min(50vh,420px);overflow:auto;grid-auto-rows:max-content}
 
-.composer-bottom .voice-mic[data-conversation=true][data-live=false]{background:#203a38;color:#89eacf}
-.composer-bottom .voice-options{width:26px;min-height:32px;display:grid;place-items:center}
+.composer-bottom .voice-mic[data-live=false]{background:transparent;color:inherit}
+.composer-bottom .voice-options{width:21px;min-height:32px;display:grid;place-items:center;color:inherit;opacity:.68;border-radius:5px 16px 16px 5px;padding:0 5px 0 0}
+.composer-bottom .voice-options:hover{opacity:1;background:#ffffff0c}
 .voice-panel.voice-modes{width:min(100%,325px);margin-right:0;gap:3px;padding:6px}
 .voice-modes button{width:100%;text-align:left;justify-content:start;background:transparent;border:0;gap:10px;padding:11px}
 .voice-modes button[aria-pressed=true]{background:#1c2f40;color:#92ebd7}
@@ -69,3 +70,5 @@
 
 .permission-sheet .remember-permissions{margin:5px 0 10px;padding:8px 10px;border:1px solid #314455;border-radius:10px;cursor:pointer}
 .permission-sheet .remember-permissions:has(:checked){background:#142d32;border-color:#306054}
+
+.workspace .voice-mic:disabled { opacity: .5; cursor: default; }

@@ -91,28 +91,40 @@ The desktop keeps the provider login local. The build uses `VULCAN_APP_ORIGIN`
 and website access services before testing linked devices.
 
 **Discover robots** scans the desktop LAN using the existing Sourccey discovery
-protocol and combines observations with paired bridges. Open **Controls** for cameras, LiDAR, and manual
-driving. The default speed is **Medium** (0.9). **Enable** and **Disable** control
-manual input. To clear the displayed log history, open **Robot logs** and select
-**Clear**. New entries still appear and the robot retains its logs.
+protocol and combines observations with paired bridges. The sidebar shows
+the selected robot and its IP. Drag the right edge to resize the sidebar,
+or use the arrow keys with the divider focused. When robot controls are open,
+drag the left edge of Chat to resize it independently. Double-click either
+divider to reset its width. Studio saves both preferences on this computer.
 
-**Status** samples the visible data every five seconds. Expand a history to
-load it. Closing the history or leaving Status stops those requests. The live
-connection continues monitoring robot state for driving and safety.
+Open **Controls** for live cameras, LiDAR, Images and manual driving.
+**Settings** lists Calibration, QA, Teleoperator, Logs and Robot SSH.
+Under **Logs**, select **Clear** to clear the displayed history. The robot
+retains its logs. **Status** lists hardware and connection details. If the
+robot omits audio presence, Studio reads it over verified SSH while Status
+is open. This check never opens a microphone or plays a sound.
+
+On a LAN-enabled native Sourccey, save the login in **Robot SSH**. When the
+robot is ready and clear, press **Start** to enable actions and grant LAN
+control of all installed parts for this session. Other clients on the LAN
+can use the same grants. Use an isolated network. To grant a subset, start
+the session at the kiosk. Studio uses the current grants on connection.
+The default speed is **Medium** (0.9). **Disable** locks manual input.
 
 The [Universal Robot Connector](universal-connector.md) handles Studio LAN
 connections in Rust, including older protocol 3 hosts and custom ports.
 Connection, camera preview and manual control work without Python or uv.
 Kiosks advertising native control on the standard ports provide command
 receipts. With older hosts, check feedback after sending a command.
-See [robot control](robot-control.md) for ownership,
+See [Start and Stop timing](control-latency.md) for confirmation behavior and
+[robot control](robot-control.md) for ownership,
 hold/release and channel behavior.
 
 Hold-to-drive base/lift controls and arm-joint steps require fresh observations and advertised
 host support for protocol 3, command expiry, and stop. Each command has a deadline.
 An acknowledgment confirms acceptance. Verify movement with feedback. If controls are disabled,
 select **Enable**. Hold a direction to move. Releasing the button or losing
-focus stops the movement. Stop disarms actions, requiring explicit re-enabling on the robot. Control
+focus stops the movement. Stop ends the session. Use Start for a new session. Control
 owned by another source remains view-only. Stop remains available in the
 interface when observations go stale. Check the result because delivery
 requires a working command connection.
@@ -242,9 +254,9 @@ context loss and fallback in Chromium. This test can exercise the WebGL path
 on a software renderer. For customer hardware, check the active graphics
 driver and compare capture-to-display estimates in the same scene.
 
-### Camera teleoperation
+### Teleoperator
 
-Connect a LAN robot and open **Controls → Teleoperator → Camera teleoperator**.
+Connect a LAN robot and open **Settings → Teleoperator**.
 **Manual** mode works without an account or API key. Use the drive pad and
 choose **Preview** if you want to see your local camera.
 

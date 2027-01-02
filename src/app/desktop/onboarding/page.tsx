@@ -5,7 +5,6 @@ import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { FaArrowRight } from 'react-icons/fa';
-import { AppBootScreen } from '@/components/Elements/AppBootScreen';
 import { usePrivacyPreferences, useSavePrivacyPreferences } from '@/hooks/System/privacy-preferences.hook';
 import {
     applyAiRecordingContributionChoice,
@@ -47,7 +46,7 @@ export default function OnboardingPage() {
         }
     };
 
-    if (isLoading) return <AppBootScreen message="Preparing your welcome experience..." />;
+    if (isLoading) return null;
 
     return (
         <div className="min-h-screen w-full overflow-y-auto bg-[radial-gradient(circle_at_top_right,rgba(245,158,11,0.16),transparent_32%),linear-gradient(135deg,#0f172a,#1e293b_48%,#0f172a)] text-white">

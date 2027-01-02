@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useAudioPresence } from "./use-host-status";
 import { robotTool, type RobotSnapshot } from "../lib/robot-runtime";
 export function useRobotRuntime(robotId: string | null, liveView: boolean, statusOpen=false) {
   const [snapshot, setSnapshot] = useState<RobotSnapshot | null>(null);
@@ -153,5 +154,6 @@ export function useRobotRuntime(robotId: string | null, liveView: boolean, statu
   const fresh = !unavailable && snapshot?.robotId === robotId &&
     (connection?.observationsFresh ?? connection?.status === "connected") &&
     (connection?.observationAgeSeconds ?? Infinity) < 1;
-  return { snapshot, connection, fresh, unavailable, error, setError, pending, run, refresh };
+  const display=useAudioPresence(statusOpen && snapshot?.robotId===robotId ? robotId : null,connection,fresh);
+  return { snapshot, ...display, fresh, unavailable, error, setError, pending, run, refresh };
 }

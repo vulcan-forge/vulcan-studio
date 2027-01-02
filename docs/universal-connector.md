@@ -34,10 +34,13 @@ readiness separately on each observation. The [Studio TypeScript adapters](../pa
 1. Studio validates a profile on the first observation and caches the
    binding. Each sample narrows the available operations with readiness and
    control.studio_parts. Camera payloads stay out of control requests.
-2. On a profiled Sourccey kiosk, select the parts in Robot before Start Robot.
-   No selection leaves Studio observing. Select Enable in Studio for manual
-   input. The review flow still applies to proposals. Stop and start again
-   to change grants. A reconnect requires fresh input and local Enable.
+2. On LAN-enabled native Sourccey, human-initiated Start in Studio uses
+   pinned SSH to verify kiosk readiness and request all installed parts for
+   the current boot and session. An empty grant on an idle host triggers
+   this readiness check. An empty grant on a running host stays read-only.
+   Studio enables fresh manual input once the SDK reports granted parts
+   ready. Stop before changing grants. The kiosk can grant a subset. Other
+   LAN peers can use these grants, so use an isolated LAN.
 3. Each profiled motion command carries the colon-joined device, boot and
    revision, a new 16-byte command ID and the existing 300 ms deadline. The
    host rejects foreign or duplicate motion and independently checks claims,

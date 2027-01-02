@@ -6,6 +6,34 @@ argument validation and dispatch. Use **Settings → Robot connections → Agent
 access** to authorize an external client. See [connection setup](app-tools.md).
 No additional server, browser extension or per-tool configuration is needed.
 
+## Chat controls
+
+Open **Settings → Tools** to manage robot tools for the active chat. They
+default to on for a connected robot. Camera, audio and motion permissions
+still have separate checks. The plus button attaches one UTF-8 text or code
+file of up to 4,000 characters. Studio sends the attachment only on submission
+and disables robot tools for that turn.
+
+On a LAN-enabled native Sourccey, configure **Settings → Robot SSH** once.
+When the robot is idle, Studio checks its identity, startup readiness and LAN
+setting through the verified SSH connection. **Start** requests motor actions
+and access to all installed parts for this session. Other clients on the same
+LAN may be able to control those parts. Use a trusted, isolated network.
+To share fewer parts, start at the kiosk with an explicit selection.
+Studio respects existing sessions. Stop, faults and loss of fresh observations
+still interrupt control. Agents cannot grant access or start motors through chat.
+
+The sidebar shows the selected IP. Drag the edge to resize it or double-click
+to reset. **Controls** includes live cameras, LiDAR and Images. **Settings**
+contains Calibration, QA, Teleoperator, Logs and Robot SSH. **Status** can
+read speaker and microphone presence through the saved SSH connection if
+telemetry omits either. This read never records, plays audio or changes permissions.
+
+Microphone selection and recording are human-controlled. With a robot connected,
+the robot icon defaults to conversation. The microphone icon uses the computer
+for draft-only dictation. Neither input starts recording on connection. The
+computer recording is limited to 20 seconds and transcribed locally with Whisper.
+
 ## Pick the right client
 
 - **Connected desktop chat.** Codex and Claude Code receive temporary tools

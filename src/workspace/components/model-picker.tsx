@@ -63,8 +63,14 @@ export function ModelPicker({
       className="ai-dialog model-dialog"
       aria-labelledby="model-picker-title"
       onCancel={close}
+      onClick={event=>{
+        if(event.target!==event.currentTarget)return;
+        const box=event.currentTarget.getBoundingClientRect();
+        const {clientX:x,clientY:y}=event;
+        if(x<box.left || x>box.right || y<box.top || y>box.bottom)close();
+      }}
       onKeyDown={(e) => {
-        if (e.target instanceof HTMLSelectElement) return;
+        if (e.target instanceof HTMLInputElement && e.target.type==="range") return;
         if (e.key === "Escape") e.stopPropagation();
         if (
           ["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) &&

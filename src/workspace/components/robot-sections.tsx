@@ -1,6 +1,14 @@
-import { Activity, Camera, ClipboardCheck, Image as Photo, Radio, Settings2, SlidersHorizontal, Gamepad2 } from 'lucide-react';
+import { Activity, KeyRound, ScrollText, Camera, ClipboardCheck, Image as Photo, Radio, Settings2, SlidersHorizontal, Gamepad2 } from 'lucide-react';
 import { useState } from 'react';
 import Image from 'next/image';
+
+const settingsItems = [
+    ['calibration', 'Calibration', SlidersHorizontal, 'Arm alignment and calibration readiness'],
+    ['qa', 'QA', ClipboardCheck, 'Hardware checks and current readings'],
+    ['teleoperator', 'Teleoperator', Gamepad2, 'Manual controls and optional AI gestures'],
+    ['logs', 'Logs', ScrollText, 'Recent robot activity and faults'],
+    ['ssh', 'Robot SSH', KeyRound, 'Manage this robot’s secure login'],
+] as const;
 
 export const views = [
     ['status', 'Status', Activity],
@@ -8,9 +16,7 @@ export const views = [
     ['lidar', 'LiDAR', Radio],
     ['drive', 'Full controls', Gamepad2],
     ['images', 'Images', Photo],
-    ['qa', 'QA', ClipboardCheck],
-    ['calibration', 'Calibration', SlidersHorizontal],
-    ['teleoperator', 'Teleoperator', Settings2],
+    ...settingsItems,
 ] as const;
 export function robotCommand(value: string) {
     const text = value
@@ -61,11 +67,11 @@ export function SectionTabs({value,onChange,desktop=false,children}: {
     ["drive","Controls",Gamepad2],
     ["status","Status",Activity],["settings","Settings",Settings2],
   ] as const;
-  const settings = !value.startsWith("studio:") && !["drive","cameras","status"].includes(value);
+  const settings = !value.startsWith("studio:") && !["drive","cameras","images","lidar","status"].includes(value);
   return <>
     <nav className="station-nav" aria-label="Robot views">
       {primary.map(([id,title,Icon]) =>
-        <button key={id} type="button" aria-pressed={id==="settings" ? settings : value===id}
+        <button key={id} type="button" aria-pressed={id==="settings" ? settings : id==="drive" ? ["drive","cameras","images","lidar"].includes(value) : value===id}
           onClick={()=>onChange(id)}>
           <Icon size={15}/>{title}
         </button>)}
@@ -73,10 +79,10 @@ export function SectionTabs({value,onChange,desktop=false,children}: {
     </nav>
     {value==="settings" && <section className="station-settings">
       <h3>Robot settings</h3>
-      {views.filter(([id])=>!["status","drive","cameras"].includes(id) && (desktop||id!=="teleoperator"))
-        .map(([id,label,Icon])=><button type="button" key={id} onClick={()=>onChange(id)}>
-          <Icon size={18}/><span><strong>{id==="teleoperator"?"Camera teleoperator":label}</strong>
-          <small>{({qa:"Hardware checks and a snapshot of current readings",calibration:"Arm alignment and calibration readiness",images:"Inspect and capture camera images",lidar:"Full-size live scan",teleoperator:"Local preview, manual controls and optional AI gestures"} as Record<string,string>)[id]}</small></span>
+      {settingsItems.filter(([id])=>desktop||id!=="teleoperator")
+        .map(([id,label,Icon,description])=><button type="button" key={id} onClick={()=>onChange(id)}>
+          <Icon size={18}/><span><strong>{label}</strong>
+          <small>{description}</small></span>
           <span aria-hidden>›</span>
         </button>)}
     </section>}

@@ -8,15 +8,18 @@ type Props = {
   ip?: string;
   fresh: boolean;
   quietGap?: boolean;
+  restriction?: string;
+  review?: string;
+  epoch?: string;
   commandsReady?: boolean;
   enabled?: boolean;
   owner?: string | null;
   busy: boolean;
-  refresh: () => Promise<void>;
+  refresh: (id:string, signal:AbortSignal, compact:boolean) => Promise<void>;
   stop: () => void;
 };
 
-export function StartActions({quietGap, stopStatus, robot, ip, fresh, commandsReady=true, enabled, owner, busy, refresh, stop}: Props) {
+export function StartActions({review, epoch, restriction, quietGap, stopStatus, robot, ip, fresh, commandsReady=true, enabled, owner, busy, refresh, stop}: Props) {
   const [pending, setPending] = useState(false);
   const [uncertain, setUncertain] = useState(false);
   const [message, setMessage] = useState("");
@@ -32,7 +35,7 @@ export function StartActions({quietGap, stopStatus, robot, ip, fresh, commandsRe
   const startButton = useRef<HTMLButtonElement>(null);
   const running = fresh && enabled === true;
   const idle = fresh && enabled === false && !owner && !busy;
-  const available = !uncertain && idle && commandsReady && !!robot && !!ip && !stopStatus;
+  const available = !restriction && !uncertain && idle && commandsReady && !!robot && !!ip && !stopStatus;
   // Keep Stop within reach during startup and whenever the robot state is uncertain.
   const showStop = !!robot && (!idle || pending || uncertain || !!stopStatus);
 
@@ -41,6 +44,26 @@ export function StartActions({quietGap, stopStatus, robot, ip, fresh, commandsRe
     setPending(false);
     setMessage("");
   }
+
+  // Watch cached SDK telemetry during transitions, including while SSH is
+  // still pending. Only reads are repeated. Never infer state from an ACK.
+  const transitioning=pending || !!stopStatus;
+  useEffect(()=>{
+    if(!transitioning || !robot)return;
+    const controller=new AbortController();
+    const since=performance.now();
+    let timer:ReturnType<typeof setTimeout>;
+    const poll=async()=>{
+      if(controller.signal.aborted)return;
+      await refresh(robot,controller.signal,true).catch(()=>{});
+      const elapsed=performance.now()-since;
+      if(!controller.signal.aborted && elapsed<10000){
+        timer=setTimeout(poll,elapsed<800?35:elapsed<2500?100:350);
+      }
+    };
+    timer=setTimeout(poll,25);
+    return ()=>{controller.abort();clearTimeout(timer)};
+  },[transitioning,robot,refresh]);
 
   // Navigation from chat and browser can reveal the control, never activate it.
   useEffect(() => {
@@ -72,7 +95,7 @@ export function StartActions({quietGap, stopStatus, robot, ip, fresh, commandsRe
     let failure = "";
     try {
       const response = await workspaceFetch("/api/robots/start", {
-        method:"POST", body: JSON.stringify({robot, ip, confirmed:true})
+        method:"POST", body: JSON.stringify({robot, ip, confirmed:true, review, epoch})
       });
       const result = await response.json();
       if (!response.ok || !result.accepted) failure = result.error || "Start unconfirmed";
@@ -81,13 +104,11 @@ export function StartActions({quietGap, stopStatus, robot, ip, fresh, commandsRe
     }
     if (id !== request.current.generation) return;
     setChecking(true);
-    // SSH can finish before the host publishes its new state. Keep the Start
-    // button locked while waiting for telemetry. Never replay a motor command.
+    // Bound the diagnostic wait independently from the fast telemetry path.
+    // A fresh running sample or a Stop invalidates this request immediately.
     const deadline = performance.now() + (failure ? 1_500 : 10_000);
     while (id === request.current.generation && performance.now() < deadline) {
-      await refresh().catch(() => {});
-      if (id !== request.current.generation) return;
-      await new Promise(resolve => setTimeout(resolve, 500));
+      await new Promise(resolve => setTimeout(resolve, 250));
     }
     if (id !== request.current.generation) return;
     if (failure) {
@@ -118,14 +139,16 @@ export function StartActions({quietGap, stopStatus, robot, ip, fresh, commandsRe
   const status = stopStatus || (pending && !running ? progress + (seconds ? " · " + seconds + "s" : "")
     : quietGap ? "Robot observations"
     : !fresh || !commandsReady ? "Link offline"
-    : running ? "Robot observations"
-    : message || (owner ? "Another controller is active" : busy ? "Robot busy" : idle ? "Actions off" : "Waiting for robot status"));
+    : restriction ? restriction
+    : running ? "Actions on"
+    : message || (owner ? "Another controller is active" : busy ? "Robot busy" : idle ? review ? "Start grants LAN control of all parts" : "Actions off" : "Waiting for robot status"));
   return <footer className="robot-panel-footer studio-power">
-    <span role="status" aria-live="polite">
+    <span id="studio-start-status" role="status" aria-live="polite">
       <i className={pending || message || !fresh || !commandsReady ? "is-starting" : "is-live"}/>
       {pending ? <span aria-label={progress}>{status}</span> : status}
     </span>
-    <button type="button" ref={startButton} data-waiting={quietGap && enabled===false && !owner && !busy && !pending && !!ip} className="studio-start" aria-label="Start robot"
+    <button type="button" ref={startButton} data-waiting={!restriction && quietGap && enabled===false && !owner && !busy && !pending && !!ip} className="studio-start" aria-label="Start robot"
+      aria-describedby="studio-start-status" data-restricted={!!restriction} title={restriction || undefined}
       aria-busy={pending} disabled={!available || pending} onClick={submit}>
       {pending ? <LoaderCircle className="studio-spin" size={15}/> : <Power size={15}/>}{!fresh && !quietGap && !pending ? "Paused" : running || (quietGap && enabled) ? "Started" : pending ? "Starting…" : "Start"}
     </button>
