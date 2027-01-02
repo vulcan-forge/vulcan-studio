@@ -23,7 +23,6 @@ desktop = []
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-zune-jpeg = "0.5.19"
 base64 = "0.22"
 tar = "0.4"
 flate2 = "1"
@@ -47,10 +46,6 @@ lazy_static = "1.4"
 sha2 = "0.10"
 sha1 = "0.10"
 
-# Add parquet dependencies
-parquet = "51"
-arrow = "51"
-
 # Updated SeaORM dependencies to v1.1
 sea-orm = { version = "1.1", features = ["sqlx-sqlite", "runtime-tokio-rustls", "macros", "with-uuid", "with-chrono"] }
 tokio = { version = "1", features = ["full"] }
@@ -58,17 +53,19 @@ uuid = { version = "1.7", features = ["v4", "v7", "serde"] }
 chrono = { version = "=0.4.34", features = ["serde"] }
 rust_decimal = { version = "1.35", features = ["serde"] }
 
-# Add migration dependency
 migration = { path = "migration" }
 russh = { version = "0.66.2", default-features = false, features = ["ring", "rsa"] }
-prost = "0.14"
 
-# Add HTTP client for API calls
+# Keep the desktop limited to client transport and episode export.
+vulcan-sdk = { git = "https://github.com/vulcan-forge/vulcan-sdk.git", rev = "7ca334c4055a057f7405715ab6e364d5dab95e26", default-features = false, features = ["client", "recording"] }
+
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_System_RemoteDesktop", "Win32_Foundation"] }
 
 [dev-dependencies]
+arrow = { version = "51", default-features = false }
+parquet = { version = "51", default-features = false, features = ["arrow"] }
 jpeg-encoder = "0.6.1"
 sea-orm-cli = "1.1.13"
 

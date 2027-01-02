@@ -13,10 +13,10 @@
         "start": "next start",
         "test": "bun test tests/build tests/frontend",
         "test:rest-ui": "bun tests/rest/browser-ui.test.js",
-        "test:setup": "bun scripts/test/setup-tests.js",
+        "test:setup": "cargo test --locked --manifest-path setup/Cargo.toml",
         "test:rust": "bun scripts/test/rust-tests.js",
-        "test:recording": "uv run --isolated --no-project --python 3.12 --with numpy --with pillow --with pyarrow --with pandas --with protobuf --with pyzmq --with opencv-python-headless python -m unittest discover -s tests/vr_recording",
-        "test:all": "bun run test && bun run test:setup && bun run test:robot-bridge && bun run test:recording && bun run test:rust",
+        "test:recording": "node scripts/test/robot-tests.js --recording && cargo test --locked --manifest-path src-tauri/Cargo.toml --bin VulcanStudio camera_teleop::export::tests",
+        "test:all": "bun run test && bun run test:setup && bun run test:release && bun run test:robot-bridge && bun run test:recording && bun run test:rust",
         "lint": "eslint .",
         "tauri": "bun scripts/build/tauri-env.js",
         "tauri:release:check": "bun scripts/build/release.js --check",
@@ -24,7 +24,7 @@
         "test:camera-renderer": "node tests/workspace/camera-renderer.test.mjs",
         "test:workspace-ui": "node tests/workspace/browser-ui.test.mjs",
         "test:desktop-ui": "node tests/workspace/desktop-ui.test.mjs",
-        "test:robot-bridge": "bun scripts/test/robot-tests.js",
+        "test:robot-bridge": "node scripts/test/robot-tests.js",
         "build:frontend": "bun scripts/build/prepare-frontend.js",
         "build:ci": "bun scripts/build/ci.js",
         "build:windows": "bun scripts/build/release.js --platform=windows",
@@ -32,7 +32,8 @@
         "build:linux": "bun scripts/build/release.js --platform=linux",
         "test:release": "python3 -m unittest discover -s tests/release -p test_*.py",
         "release:check": "bun scripts/release/check-infrastructure.js",
-        "setup:check": "bun scripts/build/doctor.js"
+        "setup:check": "cargo run --locked --manifest-path setup/Cargo.toml -- --check",
+        "setup:dev": "cargo run --locked --manifest-path setup/Cargo.toml --"
     },
     "dependencies": {
         "@stripe/react-stripe-js": "^4.0.2",

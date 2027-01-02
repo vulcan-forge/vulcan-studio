@@ -4,9 +4,13 @@
 
 ## Optional setup and troubleshooting
 
-Setup prepares the desktop shell by default. It validates platform build tools,
-installs frontend dependencies, and creates `.env` from `.env.example` if missing.
-Setup checks uv for the connector worker. Use `--launch` to start the app after setup.
+Follow the [Bun setup steps](../README.md#install-with-an-agent) for a native build.
+Run `bun run setup:dev` from the repository root to check the toolchain,
+create a missing `.env` from `.env.example` and install the locked Bun packages.
+The Rust assistant expects Rust and Bun to be installed. Install OS packages
+separately. It leaves system limits unchanged and reports low Linux watch limits.
+Use `bun run setup:check` for checks only. The PowerShell and shell wrappers
+under `scripts/setup` accept `--check` or `--launch`.
 
 `bun run dev` previews the frontend. Native IPC, LAN discovery, and package
 installation require Tauri. The packaged app is a static frontend and native Rust
@@ -96,13 +100,12 @@ manual input. To clear the displayed log history, open **Robot logs** and select
 load it. Closing the history or leaving Status stops those requests. The live
 connection continues monitoring robot state for driving and safety.
 
-Current LAN-enabled Kiosks can stream observations, video and acknowledged
-control directly to Studio in Rust. Discovery and native connections do not
-require a Python environment. Older protocol 3 hosts, custom ports and hosts
-without native control use the compatibility worker in `scripts/robot_bridge`.
-On the first such connection Studio can prepare pyzmq and protobuf with
-bundled uv and Python 3.12. Developers can set `SOURCCEY_ROBOT_PYTHON` to an
-existing interpreter. See [robot control](robot-control.md) for ownership,
+The [Universal Robot Connector](universal-connector.md) handles Studio LAN
+connections in Rust, including older protocol 3 hosts and custom ports.
+Connection, camera preview and manual control work without Python or uv.
+Kiosks advertising native control on the standard ports provide command
+receipts. With older hosts, check feedback after sending a command.
+See [robot control](robot-control.md) for ownership,
 hold/release and channel behavior.
 
 Hold-to-drive base/lift controls and arm-joint steps require fresh observations and advertised
@@ -230,8 +233,8 @@ camera allocate storage and the remaining 2,490 reuse it. The large case uses
 camera capture, network transport or display time.
 
 ```sh
-cargo test --locked --manifest-path src-tauri/Cargo.toml --bin VulcanStudio benchmark_jpeg_reuse_small -- --ignored --nocapture
-cargo test --locked --manifest-path src-tauri/Cargo.toml --bin VulcanStudio benchmark_jpeg_reuse_large -- --ignored --nocapture
+bun run test:robot-bridge benchmark_jpeg_reuse_small -- --ignored --nocapture
+bun run test:robot-bridge benchmark_jpeg_reuse_large -- --ignored --nocapture
 ```
 
 Run `bun run test:camera-renderer` to check color, orientation, resizing, skips,
@@ -351,6 +354,27 @@ See [packages/README.md](../packages/README.md) for the extension contract. Unim
 packages cannot be installed. Closing the package dialog does not interrupt an
 active install; reopening it restores progress.
 
+### Robot audio and dictation
+
+Speaker output and microphone level checks use a verified SSH connection
+to the robot's loopback event service on TCP 5557. The account must allow
+SSH forwarding to that destination. No public audio port is needed.
+
+On a confirmed Windows dictation request, Studio sends the matching Rust
+watchdog over verified SSH to a private temporary directory on the Linux
+robot (ARM64 or x86-64). The robot needs an executable temporary directory.
+The watchdog checks the event identity and requests Stop on a dropped
+connection or two seconds without a request. The shell removes the helper
+on exit. Studio processes audio in memory and sends the resulting WAV to
+local Whisper. If Stop is unconfirmed, check the robot's microphone status.
+
+### Model downloads
+
+Studio streams model files from Hugging Face in Rust. It pins a revision,
+checks each file digest and replaces individual files after verification.
+The downloader uses the official service and its own partial files. Python
+Hub mirrors, Xet acceleration and old Python partial downloads are not used.
+
 ## Simulator controls and development
 
 Drive with WASD or the arrow keys. Z and X turn, Q and E move the lift, and Space stops motion.
@@ -373,18 +397,22 @@ bun x tsc --noEmit
 bun run build
 bun run test
 bun run test:setup
+bun run test:release
 bun run test:workspace-ui
 bun run test:camera-renderer
 bun run test:robot-bridge
+bun run test:recording
 bun run test:rust
 ```
 
-The workspace UI suite uses the built static frontend with mocked native boundaries;
+The release publication tests require Python 3. The workspace UI suite uses the built static frontend with mocked native boundaries;
 it does not install packages or use a provider key. Install Playwright Chromium or
 set `CHROME_PATH` to your browser executable before running browser checks. Rust tests cover the embedded
 relay, provider adapters, execution arguments/scopes, package allowlist, checked
-process termination, and existing desktop services. The robot-bridge suite exercises
-a local simulated host, including observations, camera bytes, stale-link rejection,
+process termination, and existing desktop services. The bridge and recording suites resolve
+the [pinned SDK](rust-architecture.md) through Cargo. The recording suite
+checks the SDK writer, VR adapter and Studio export code. The bridge suite
+exercises a local simulated host, including observations, camera bytes, stale-link rejection,
 legacy compatibility, command expiry, joint steps, and stopping. Hardware-specific
 camera and teleoperation behavior still need validation on a robot.
 
@@ -405,7 +433,7 @@ temporary directory, and closes the test window. It does not install optional
 packages or send movement commands.
 
 Run `bun run test:recording` to verify the headset protocol and round-trip a
-camera recording through Parquet in an isolated Python environment.
+camera recording through the native Rust Parquet writer and reader.
 
 Build individually on each native OS with `bun run build:windows`,
 `bun run build:macos`, or `bun run build:linux`. Add `--check` for signing
@@ -419,7 +447,8 @@ installation/restart. Generated output, Python environments, datasets, recording
 installers, and secrets must remain untracked.
 
 Run checks locally during development. The [release workflow](desktop-releases.md)
-builds numbered release candidates and publishes only stable version tags. Studio checks for updates automatically and
+builds numbered release candidates separately from the stable update feed.
+Studio checks for updates automatically and
 shows **Review update** when one is available.
 
 ## Vulcan Plus

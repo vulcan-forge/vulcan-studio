@@ -1,6 +1,7 @@
 # Universal Robot Connector v1
 
-This first adapter uses the existing protocol 3 ZeroMQ transport. The optional
+The [Vulcan SDK client](https://github.com/vulcan-forge/vulcan-sdk/tree/main/crates/vulcan-client)
+connects Studio to protocol 3 hosts. The optional
 `telemetry.capabilities.connector` object describes installed parts. For example,
 a stationary arm can publish
 
@@ -25,8 +26,8 @@ Use the protocol 3 joint names and coordinate conventions. Unsupported
 coordinates or joints require a driver-side mapping before use. Cameras come
 from the live camera stream. A rover can declare just base, and an empty
 parts array is observation only. Hosts cannot supply tools or code. Send live
-readiness separately on each observation. The SDK exports validateProfile and
-robotAccess. The kiosk vendors connector.ts verbatim to support offline builds.
+readiness separately on each observation. The [Studio TypeScript adapters](../packages/sdk) export
+`validateProfile` and `robotAccess`. The kiosk vendors connector.ts verbatim to support offline builds.
 
 ## Control lifecycle
 
@@ -62,8 +63,11 @@ A fresh observation after handshake is required. A 750 ms sample gap, lost
 command connection or expired receipt retires the session. Reconnect uses
 a new epoch and fresh feedback, with a retry delay from 200 ms to 3 s.
 A changed identity requires manual reconnection. Commands are never
-replayed. A legacy protocol 3 host or a custom port can use the Python
-worker at connection time. A failed native command cannot change transports.
+replayed. On standard ports the first observation selects the transport.
+When the host lacks native control, the Rust compatibility adapter retains
+that socket and verifies the initial profile. A failed probe ends the attempt.
+Custom ports use the Rust ZMTP adapter directly. A failed native command
+cannot change transports. Neither path launches a Python process.
 
 ## Native camera stream
 
@@ -245,7 +249,7 @@ Compile the Kiosk fixture in its robot directory with
 `KIOSK_CAMERA_FIXTURE` to the resulting test executable. From Studio run
 
 ```sh
-cargo test --locked --manifest-path src-tauri/Cargo.toml --bin VulcanStudio kiosk_native_camera_loopback -- --ignored --nocapture
+bun run test:robot-bridge kiosk_native_camera_loopback -- --ignored --nocapture
 ```
 
 For an optional codec integration test, build the debug Kiosk fixture
@@ -267,7 +271,7 @@ the Kiosk control fixture with
 Run both simulated clients concurrently from Studio.
 
 ```sh
-cargo test --locked --manifest-path src-tauri/Cargo.toml --bin VulcanStudio -- --ignored --nocapture --test-threads=2 kiosk_native_camera_loopback kiosk_native_control_loopback
+bun run test:robot-bridge -- --ignored --nocapture --test-threads=2 kiosk_native_camera_loopback kiosk_native_control_loopback
 ```
 
 The 120 alternating drive and release samples measure socket write through
@@ -328,13 +332,9 @@ switching. To benchmark the browser separately, set `CAMERA_RENDER_BENCH=1`
 and run `bun run test:camera-renderer`. It measures JPEG decode through
 submission to the browser, excluding display refresh.
 
-To test the Rust observation reader against libzmq and the protocol 3 Python
-bindings, set `SOURCCEY_ROBOT_PYTHON` to an interpreter with pyzmq and
-protobuf and run the following. This fixture listens only on loopback.
-
-```sh
-cargo test --locked --manifest-path src-tauri/Cargo.toml --bin VulcanStudio real_protocol_three_with_native_receipts -- --ignored --nocapture
-```
+Run `bun run test:robot-bridge` for the Rust loopback suite. It uses ephemeral
+ports and independent protocol 3 test types. The [Kiosk source check](../tests/kiosk-compat/README.md)
+also exercises the actual host action decoder, connector and observation encoder.
 
 ## Legacy LAN preview rates
 
@@ -354,11 +354,24 @@ channel can change motor permissions. Hosts without this capability keep
 the normal observation stream. See [camera behavior](studio-actions.md)
 for adaptive quality and snapshot semantics.
 
-## Performance measurements
+## Connector performance
+
+Use the [Studio benchmark guide](studio-performance.md) to measure local
+dispatch overhead. To time SDK discovery and command lookup, run the
+following tests from the Studio checkout.
+
+```sh
+bun run test:robot-bridge benchmark_first_candidate -- --ignored --nocapture
+bun run test:rust --bin VulcanStudio benchmark_dispatch_lookup -- --ignored --nocapture
+```
+
+## Historical Python worker measurements
+
+The remaining measurements describe earlier builds before the Rust migration.
 
 Studio now publishes LAN candidates during the scan and keeps listening for
 late replies. The kiosk reads optional package metadata in the background.
-The worker polls the ZeroMQ monitors, observation sockets and a coalesced
+The earlier worker polled the ZeroMQ monitors, observation sockets and a coalesced
 request wakeup together. The watchdog still runs on timeout. The native
 dispatcher indexes immutable tool definitions once and revalidates arguments,
 access, ownership and freshness on each request.
@@ -386,15 +399,6 @@ parent process performance clock. Warm connect includes the wait for the
 next simulator publication, which limits the overall gain. Synthetic camera
 bytes exercise transport and extraction only.
 
-To reproduce from Studio, run the following with the bridge test dependencies
-installed and a separate checkout of the original connector at a2076c4.
-
-```sh
-bun run test:rust --bin VulcanStudio benchmark_first_candidate -- --ignored --nocapture
-bun run test:rust --bin VulcanStudio benchmark_dispatch_lookup -- --ignored --nocapture
-python tests/robot_bridge/benchmark_wake.py /path/to/original-studio
-```
-
 In a separate run of `benchmark_connector.py`, all 100 cold and 100 warm
 connections succeeded (p95 187.947 and 30.888 ms). All 40,000 paced drive
 and release pairs passed across both protocols and frame sizes. Profile
@@ -404,13 +408,10 @@ separate runs do not demonstrate a consistent drive dispatch improvement.
 
 ## Original connector baseline and limits
 
-Run `bun run test`, `bun run test:robot-bridge` and the native workspace
-tests. With the bridge test dependencies installed, run
-`python tests/robot_bridge/benchmark_connector.py`. It starts a simulator
-on this machine and uses no real devices. Keep the simulator on an isolated
-test network. Cold includes worker process launch. Warm reopens sockets using
-the running worker. Both wait for fresh telemetry. Neither includes discovery,
-installation, model time or painting the UI.
+The retired simulator used a separate Python worker. Cold includes worker
+process launch. Warm reopens sockets using the running worker. Both wait
+for fresh telemetry. Neither includes discovery, installation, model time
+or painting the UI.
 
 Windows 11 x64, AMD Family 26 Model 68, local simulation. Values in ms.
 

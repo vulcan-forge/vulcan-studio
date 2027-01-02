@@ -1,4 +1,5 @@
 "use client";
+import studioMark from '@/studio-mark';
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { Box as SimulatorIcon } from "lucide-react";
@@ -482,7 +483,7 @@ export function Workspace() {
             onClick={() => {w.setRightOpen(false);w.setDiscover(true);}}
           >
             <Image
-              src="/brand/vulcan-robotics.png"
+              src={studioMark}
               width={40}
               height={46}
               alt=""

@@ -1,472 +1,212 @@
-//! Post-session LeRobot writer. Only one row group of compressed images is buffered.
-use arrow::{
-    array::{
-        ArrayRef, BinaryArray, FixedSizeListArray, Float32Array, Int64Array, StringArray,
-        StructArray,
-    },
-    datatypes::{DataType, Field, Float32Type},
-    record_batch::RecordBatch,
-};
-use parquet::{
-    arrow::ArrowWriter,
-    file::{metadata::KeyValue, properties::WriterProperties},
-};
-use serde_json::{json, Value};
+//! Convert Studio's private capture spool into streaming SDK frames. Studio owns
+//! teleop action semantics and optional review movies. The SDK owns LeRobot.
+use serde::Deserialize;
+use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{BufRead, BufReader, Cursor, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     path::Path,
-    sync::Arc,
+    time::Duration,
 };
-use zune_jpeg::{
-    zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
-    JpegDecoder, JpegScale,
-};
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const RIG: [&str; 5] = [
-    "front_left",
-    "front_bottom",
-    "front_right",
-    "wrist_left",
-    "wrist_right",
-];
-const FIRST: &str = "chunk-000/file-000.parquet";
+use vulcan_sdk::recording::{self, Cameras, Capture, Episode, Frame, Images, RIG};
+
 const TASK: &str = "Mirror the camera operator";
 
-fn writer(path: &Path, batch: &RecordBatch, metadata: Vec<KeyValue>) -> Result<ArrowWriter<File>> {
-    // PyArrow restores the embedded Arrow schema before consulting file metadata.
-    // Store the dataset descriptors in both for pandas and Hugging Face readers.
-    let fields = metadata
-        .iter()
-        .filter_map(|k| Some((k.key.clone(), k.value.clone()?)))
-        .collect();
-    let schema = Arc::new(batch.schema().as_ref().clone().with_metadata(fields));
-    let props = WriterProperties::builder()
-        .set_dictionary_enabled(false)
-        .set_max_row_group_size(32)
-        .set_key_value_metadata(Some(metadata))
-        .build();
-    Ok(ArrowWriter::try_new(
-        File::create(path)?,
-        schema,
-        Some(props),
-    )?)
-}
-fn metadata_table(path: &Path, row: Value, metadata: Vec<KeyValue>) -> Result<()> {
-    let mut input = Cursor::new(serde_json::to_vec(&row)?);
-    let (schema, _) = arrow::json::reader::infer_json_schema_from_seekable(&mut input, None)?;
-    let batch = arrow::json::ReaderBuilder::new(Arc::new(schema))
-        .build(input)?
-        .next()
-        .ok_or("empty metadata")??;
-    let mut w = writer(path, &batch, metadata)?;
-    w.write(&batch)?;
-    w.close()?;
-    Ok(())
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Sizes {
+    Operator(usize),
+    Robot([usize; RIG.len()]),
 }
 
-#[derive(Default)]
-struct Stats {
-    min: f64,
-    max: f64,
-    mean: f64,
-    m2: f64,
-    n: u64,
+#[derive(Deserialize)]
+struct Header {
+    state: BTreeMap<String, f32>,
+    #[serde(default)]
+    sent: Value,
+    speed: Option<f32>,
+    elapsed: f64,
+    age: f64,
+    bytes: Sizes,
+    captured_ms: Option<[u64; RIG.len()]>,
+    motor_snapshot_ms: Option<u64>,
 }
-impl Stats {
-    fn add(&mut self, x: f64) {
-        if self.n == 0 {
-            self.min = x;
-            self.max = x;
+
+fn invalid(msg: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg)
+}
+
+impl Header {
+    fn read(reader: &mut impl BufRead, line: &mut String) -> io::Result<Option<Self>> {
+        line.clear();
+        if reader.read_line(line)? == 0 {
+            return Ok(None);
         }
-        self.min = self.min.min(x);
-        self.max = self.max.max(x);
-        self.n += 1;
-        let diff = x - self.mean;
-        self.mean += diff / self.n as f64;
-        self.m2 += diff * (x - self.mean);
+        Ok(Some(serde_json::from_str(line)?))
     }
-    fn value(&self, op: &str) -> f64 {
-        match op {
-            "min" => self.min,
-            "max" => self.max,
-            "mean" => self.mean,
-            _ => (self.m2 / self.n as f64).max(0.).sqrt(),
+
+    // A held joint keeps its observed position. Base velocity defaults to zero.
+    fn action(&self) -> io::Result<BTreeMap<String, f32>> {
+        let mut action = self.state.clone();
+        for key in ["x.vel", "y.vel", "theta.vel"] {
+            if let Some(value) = action.get_mut(key) {
+                *value = 0.;
+            }
         }
+        let (key, value) = match self.sent["operation"].as_str() {
+            Some("servo") => (
+                self.sent["joint"]
+                    .as_str()
+                    .ok_or_else(|| invalid("missing joint"))?,
+                self.sent["target"]
+                    .as_f64()
+                    .ok_or_else(|| invalid("missing target"))? as f32,
+            ),
+            Some("drive") => {
+                let (key, sign) = match self.sent["direction"].as_str() {
+                    Some("forward") => ("x.vel", 1.),
+                    Some("backward") => ("x.vel", -1.),
+                    Some("turn_left") => ("theta.vel", 1.),
+                    Some("turn_right") => ("theta.vel", -1.),
+                    _ => return Err(invalid("bad direction")),
+                };
+                (
+                    key,
+                    sign * self.speed.ok_or_else(|| invalid("missing drive speed"))?,
+                )
+            }
+            _ => return Ok(action),
+        };
+        *action
+            .get_mut(key)
+            .ok_or_else(|| invalid("missing action feedback"))? = value;
+        Ok(action)
+    }
+
+    fn frame(
+        self,
+        reader: &mut impl Read,
+        tracks: &mut Option<super::video::Tracks>,
+        robot: bool,
+    ) -> io::Result<Frame> {
+        let action = self.action()?;
+        let mut jpeg = |index: usize, len: usize| -> io::Result<Vec<u8>> {
+            if len == 0 || len > if robot { 1_048_576 } else { 90_000 } {
+                return Err(invalid("invalid image size"));
+            }
+            let mut data = vec![0; len];
+            reader.read_exact(&mut data)?;
+            if tracks
+                .as_mut()
+                .is_some_and(|v| v.inputs[index].write_all(&data).is_err())
+            {
+                *tracks = None;
+            }
+            Ok(data)
+        };
+        let images = match (robot, self.bytes) {
+            (false, Sizes::Operator(len)) => Images::Operator(jpeg(0, len)?),
+            (true, Sizes::Robot(sizes)) => {
+                let stamps = self
+                    .captured_ms
+                    .ok_or_else(|| invalid("missing capture clocks"))?;
+                let mut views = stamps.map(|captured_ms| Capture {
+                    captured_ms,
+                    jpeg: Vec::new(),
+                });
+                for (i, view) in views.iter_mut().enumerate() {
+                    view.jpeg = jpeg(i, sizes[i])?;
+                }
+                Images::Sourccey {
+                    views,
+                    motor_snapshot_ms: self
+                        .motor_snapshot_ms
+                        .ok_or_else(|| invalid("missing motor clock"))?,
+                }
+            }
+            _ => return Err(invalid("camera layout changed")),
+        };
+        Ok(Frame {
+            elapsed: Duration::try_from_secs_f64(self.elapsed)
+                .map_err(|_| invalid("bad elapsed time"))?,
+            feedback_age: Duration::try_from_secs_f64(self.age)
+                .map_err(|_| invalid("bad feedback age"))?,
+            state: self.state,
+            action,
+            images,
+        })
     }
 }
 
-fn pixels(bytes: &[u8], width: usize, height: usize, stats: &mut [Stats]) -> Result<()> {
-    let options = DecoderOptions::default()
-        .set_max_width(width)
-        .set_max_height(height)
-        .set_strict_mode(true)
-        .jpeg_set_scale(JpegScale::Quarter)
-        .jpeg_set_out_colorspace(ColorSpace::RGB);
-    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
-    decoder.decode_headers()?;
-    if decoder.dimensions() != Some((width, height)) {
-        return Err("Unexpected JPEG dimensions".into());
-    }
-    let rgb = decoder.decode()?;
-    if rgb.len() != width * height * 3 / 16 {
-        return Err("Unexpected RGB output".into());
-    }
-    for pixel in rgb.chunks_exact(3) {
-        for (v, s) in pixel.iter().zip(stats.iter_mut()) {
-            s.add(*v as f64 / 255.);
-        }
-    }
-    Ok(())
-}
-fn number(v: &Value) -> Result<f64> {
-    Ok(v.as_f64()
-        .map(|x| x as f32)
-        .filter(|x| x.is_finite())
-        .ok_or("invalid number")? as f64)
-}
-fn vectors(frame: &Value, names: &[String]) -> Result<(Vec<f64>, Vec<f64>)> {
-    let state = &frame["state"];
-    if names.is_empty() || state.as_object().ok_or("missing state")?.len() != names.len() {
-        return Err("feedback changed".into());
-    }
-    let feedback = names
-        .iter()
-        .map(|n| number(&state[n]))
-        .collect::<Result<Vec<_>>>()?;
-    let mut action = feedback.clone();
-    for (name, x) in names.iter().zip(&mut action) {
-        if matches!(name.as_str(), "x.vel" | "y.vel" | "theta.vel") {
-            *x = 0.;
-        }
-    }
-    let sent = &frame["sent"];
-    let target = match sent["operation"].as_str() {
-        Some("servo") => Some((
-            sent["joint"].as_str().ok_or("missing joint")?,
-            number(&sent["target"])?,
-        )),
-        Some("drive") => {
-            let (key, sign) = match sent["direction"].as_str() {
-                Some("forward") => ("x.vel", 1.),
-                Some("backward") => ("x.vel", -1.),
-                Some("turn_left") => ("theta.vel", 1.),
-                Some("turn_right") => ("theta.vel", -1.),
-                _ => return Err("bad direction".into()),
-            };
-            Some((key, sign * number(&frame["speed"])?))
-        }
-        _ => None,
-    };
-    if let Some((key, value)) = target {
-        action[names
-            .iter()
-            .position(|n| n == key)
-            .ok_or("missing action feedback")?] = value;
-    }
-    Ok((feedback, action))
-}
-fn percentile(values: &mut [f64]) -> Value {
-    if values.is_empty() {
-        return Value::Null;
-    }
-    values.sort_by(f64::total_cmp);
-    let p = (values.len() - 1) as f64 * 0.95;
-    let i = p as usize;
-    json!(values[i] + (values[p.ceil() as usize] - values[i]) * p.fract())
-}
-fn stamp(v: &Value) -> Result<i64> {
-    Ok(v.as_i64()
-        .filter(|x| (0..=1 << 52).contains(x))
-        .ok_or("invalid capture clock")?)
-}
-
-pub(super) fn export(file: File, root: &Path, video: bool) -> Result<usize> {
+pub(super) fn export(file: File, root: &Path, video: bool) -> recording::Result<usize> {
     let mut reader = BufReader::new(file);
     let mut line = String::new();
-    reader.read_line(&mut line)?;
-    let first: Value = serde_json::from_str(&line)?;
-    let mut names = first["state"]
-        .as_object()
-        .ok_or("missing feedback")?
-        .keys()
-        .cloned()
-        .collect::<Vec<_>>();
-    names.sort();
-    let robot = first["bytes"].is_array();
+    let first = Header::read(&mut reader, &mut line)?.ok_or_else(|| invalid("empty recording"))?;
+    let robot = matches!(first.bytes, Sizes::Robot(_));
     let views: &[&str] = if robot { &RIG } else { &["operator"] };
-    let (width, height) = if robot { (320, 240) } else { (480, 360) };
-    let cameras = views
-        .iter()
-        .map(|v| format!("observation.images.{v}"))
-        .collect::<Vec<_>>();
-    let meta = root.join("meta");
-    fs::create_dir_all(root.join("data/chunk-000"))?;
-    fs::create_dir_all(meta.join("episodes/chunk-000"))?;
-    let mut videos = video
-        .then(|| super::video::Tracks::new(root, views))
-        .and_then(|v| v.ok());
-    let mut features = json!({});
-    let mut schema = json!({});
-    let mut stats = BTreeMap::<String, Vec<Stats>>::new();
-    let mut images = vec![Vec::<Vec<u8>>::new(); views.len()];
-    for camera in &cameras {
-        features[camera] =
-            json!({"dtype":"image","shape":[height,width,3],"names":["height","width","channels"]});
-        schema[camera] = json!({"_type":"Image"});
-        stats.insert(camera.clone(), (0..3).map(|_| Stats::default()).collect());
-    }
-    let mut columns = BTreeMap::<String, Vec<Vec<f64>>>::new();
-    let mut gaps = vec![];
-    let mut skews = vec![];
-    let mut motor_skews = vec![];
-    let mut previous = None;
-    let mut stamps = [-1; 5];
-    let mut count = 0usize;
-    let mut output: Option<ArrowWriter<File>> = None;
-    loop {
-        let frame: Value = serde_json::from_str(&line)?;
-        let (state, action) = vectors(&frame, &names)?;
-        let elapsed = number(&frame["elapsed"])?;
-        if let Some(last) = previous {
-            if elapsed <= last {
-                return Err("non-monotonic recording".into());
-            }
-            gaps.push((elapsed - last) * 1000.);
-        }
-        previous = Some(elapsed);
-        let mut add = |key: &str, row: Vec<f64>| {
-            let measures = stats
-                .entry(key.to_string())
-                .or_insert_with(|| (0..row.len()).map(|_| Stats::default()).collect());
-            for (s, x) in measures.iter_mut().zip(&row) {
-                s.add(*x);
-            }
-            columns.entry(key.to_string()).or_default().push(row);
-        };
-        add("observation.state", state);
-        add("action", action);
-        add("elapsed_seconds", vec![elapsed]);
-        add("timestamp", vec![elapsed]);
-        add("feedback_age_seconds", vec![number(&frame["age"])?]);
-        for key in ["index", "frame_index"] {
-            add(key, vec![count as f64]);
-        }
-        for key in ["task_index", "episode_index"] {
-            add(key, vec![0.]);
-        }
-        if robot {
-            for key in ["bytes", "captured_ms"] {
-                if frame[key].as_array().map(Vec::len) != Some(5) {
-                    return Err("incomplete camera group".into());
-                }
-            }
-            for (i, v) in views.iter().enumerate() {
-                let ms = stamp(&frame["captured_ms"][i])?;
-                if ms <= stamps[i] {
-                    return Err("camera clock regressed".into());
-                }
-                stamps[i] = ms;
-                add(&format!("capture_ms.{v}"), vec![ms as f64]);
-            }
-            let low = *stamps.iter().min().unwrap();
-            let high = *stamps.iter().max().unwrap();
-            let motor = stamp(&frame["motor_snapshot_ms"])?;
-            let skew = motor - (low + high) / 2;
-            if high - low > 30 || skew.abs() > 50 {
-                return Err("unsynchronized capture".into());
-            }
-            skews.push((high - low) as f64);
-            motor_skews.push(skew.abs() as f64);
-            add("motor_snapshot_ms", vec![motor as f64]);
-            add("motor_skew_ms", vec![skew as f64]);
-        }
-        for (i, camera) in cameras.iter().enumerate() {
-            let size = if robot {
-                &frame["bytes"][i]
-            } else {
-                &frame["bytes"]
-            };
-            let n = size
-                .as_u64()
-                .filter(|&n| n > 0 && n <= if robot { 1048576 } else { 90000 })
-                .ok_or("invalid image size")?;
-            let mut data = vec![0; n as usize];
-            reader.read_exact(&mut data)?;
-            pixels(&data, width, height, stats.get_mut(camera).unwrap())?;
-            if videos
-                .as_mut()
-                .is_some_and(|v| v.inputs[i].write_all(&data).is_err())
-            {
-                videos = None;
-            }
-            images[i].push(data);
-        }
-        count += 1;
-        line.clear();
-        let end = reader.read_line(&mut line)? == 0;
-        if count % 32 == 0 || end {
-            let mut arrays: Vec<(String, ArrayRef)> = vec![];
-            for (key, rows) in &mut columns {
-                let vector = matches!(key.as_str(), "observation.state" | "action");
-                let seconds = key.ends_with("_seconds");
-                let float = vector || seconds || key == "timestamp";
-                let dtype = if float { "float32" } else { "int64" };
-                if output.is_none() {
-                    let labels = if vector {
-                        json!(names)
-                    } else if seconds {
-                        json!(["seconds"])
-                    } else {
-                        Value::Null
-                    };
-                    features[key] = json!({"dtype":dtype,"shape":[rows[0].len()],"names":labels});
-                    let scalar = json!({"_type":"Value","dtype":dtype});
-                    schema[key] = if vector {
-                        json!({"_type":"Sequence","length":names.len(),"feature":scalar})
-                    } else {
-                        scalar
-                    };
-                }
-                let array: ArrayRef = if vector {
-                    Arc::new(
-                        FixedSizeListArray::from_iter_primitive::<Float32Type, _, _>(
-                            rows.drain(..)
-                                .map(|r| Some(r.into_iter().map(|x| Some(x as f32)))),
-                            names.len() as i32,
-                        ),
-                    )
-                } else if float {
-                    Arc::new(Float32Array::from_iter_values(
-                        rows.drain(..).map(|r| r[0] as f32),
-                    ))
-                } else {
-                    Arc::new(Int64Array::from_iter_values(
-                        rows.drain(..).map(|r| r[0] as i64),
-                    ))
-                };
-                arrays.push((key.clone(), array));
-            }
-            for (key, rows) in cameras.iter().zip(&mut images) {
-                let bytes = BinaryArray::from_iter_values(rows.iter());
-                let paths = StringArray::new_null(rows.len());
-                arrays.push((
-                    key.clone(),
-                    Arc::new(StructArray::from(vec![
-                        (
-                            Arc::new(Field::new("bytes", DataType::Binary, true)),
-                            Arc::new(bytes) as ArrayRef,
-                        ),
-                        (
-                            Arc::new(Field::new("path", DataType::Utf8, true)),
-                            Arc::new(paths) as ArrayRef,
-                        ),
-                    ])),
-                ));
-                rows.clear();
-            }
-            let batch = RecordBatch::try_from_iter(arrays)?;
-            if output.is_none() {
-                output = Some(writer(
-                    &root.join("data").join(FIRST),
-                    &batch,
-                    vec![KeyValue::new(
-                        "huggingface".into(),
-                        json!({"info":{"features":schema}}).to_string(),
-                    )],
-                )?);
-            }
-            output.as_mut().unwrap().write(&batch)?;
-        }
-        if end {
-            break;
-        }
-    }
-    output.unwrap().close()?;
-    let pandas = json!({"index_columns":["task"],"column_indexes":[],"columns":[
-{"name":"task_index","field_name":"task_index","pandas_type":"int64","numpy_type":"int64","metadata":null},
-{"name":"task","field_name":"task","pandas_type":"unicode","numpy_type":"object","metadata":null}]});
-    metadata_table(
-        &meta.join("tasks.parquet"),
-        json!({"task_index":0,"task":TASK}),
-        vec![KeyValue::new("pandas".into(), pandas.to_string())],
-    )?;
-    let mut episode = json!({"episode_index":0,"tasks":[TASK],"length":count,"data/chunk_index":0,"data/file_index":0,
-"dataset_from_index":0,"dataset_to_index":count,"meta/episodes/chunk_index":0,"meta/episodes/file_index":0});
-    let mut summary = json!({});
-    for (key, measures) in stats {
-        for op in ["min", "max", "mean", "std", "count"] {
-            let result = if op == "count" {
-                json!([count])
-            } else {
-                Value::Array(
-                    measures
-                        .iter()
-                        .map(|s| {
-                            let x = s.value(op);
-                            if key.starts_with("observation.images.") {
-                                json!([[x]])
-                            } else {
-                                json!(x)
-                            }
-                        })
-                        .collect(),
-                )
-            };
-            episode[format!("stats/{key}/{op}")] = result.clone();
-            summary[&key][op] = result;
-        }
-    }
-    metadata_table(&meta.join("episodes").join(FIRST), episode, vec![])?;
-    let duration = gaps.iter().sum::<f64>() / 1000.;
-    let mut timing = json!({"target_fps":30,"duration_seconds":duration,
-"measured_fps":(duration>0.).then(||gaps.len() as f64/duration),
-"intervals_over_50ms":gaps.iter().filter(|&&g|g>50.05).count(),
-"p95_interval_ms":percentile(&mut gaps),"max_interval_ms":gaps.last()});
-    if robot {
-        timing["p95_skew_ms"] = percentile(&mut skews);
-        timing["max_skew_ms"] = json!(skews.last());
-        timing["p95_abs_motor_skew_ms"] = percentile(&mut motor_skews);
-        timing["max_abs_motor_skew_ms"] = json!(motor_skews.last());
-    }
+    let mut tracks = video
+        .then(|| super::video::Tracks::new(root, views).ok())
+        .flatten();
+    let episode = Episode {
+        robot_type: "sourccey".into(),
+        task: TASK.into(),
+        fps: 30,
+        cameras: if robot {
+            Cameras::Sourccey
+        } else {
+            Cameras::Operator
+        },
+    };
+    let mut pending = Some(Ok(first));
+    let frames = std::iter::from_fn(|| {
+        let header = pending
+            .take()
+            .or_else(|| Header::read(&mut reader, &mut line).transpose())?;
+        Some(header.and_then(|h| h.frame(&mut reader, &mut tracks, robot)))
+    });
+    let count = recording::record(root, &episode, frames)?;
     if video {
-        timing["review_encoder"] = json!(videos
+        let path = root.join("meta/capture_timing.json");
+        let mut timing: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        timing["review_encoder"] = tracks
             .and_then(|v| v.encode(root, views, count))
-            .unwrap_or("jpeg_only"));
-    }
-    let info = json!({"codebase_version":"v3.0","robot_type":"sourccey","fps":30,
-"total_episodes":1,"total_tasks":1,"total_frames":count,"chunks_size":1000,
-"data_files_size_in_mb":100,"video_files_size_in_mb":200,"splits":{"train":"0:1"},
-"data_path":"data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet","video_path":null,"features":features});
-    for (name, value) in [
-        ("info", info),
-        ("stats", summary),
-        ("capture_timing", timing),
-    ] {
-        fs::write(
-            meta.join(format!("{name}.json")),
-            serde_json::to_vec(&value)?,
-        )?;
+            .unwrap_or("jpeg_only")
+            .into();
+        fs::write(path, serde_json::to_vec(&timing)?)?;
     }
     Ok(count)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arrow::{
+        array::{
+            Array, BinaryArray, FixedSizeListArray, Float32Array, Int64Array, ListArray,
+            StringArray, StructArray,
+        },
+        record_batch::RecordBatch,
+    };
+    use serde_json::json;
+    const FIRST: &str = "chunk-000/file-000.parquet";
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use std::io::Seek;
-    fn fixture(robot: bool, rows: u64, offset: u64) -> File {
-        let mut spool = tempfile::tempfile().unwrap();
+    fn image(robot: bool, color: u8) -> Vec<u8> {
         let (w, h) = if robot { (320, 240) } else { (480, 360) };
         let mut jpeg = vec![];
         jpeg_encoder::Encoder::new(&mut jpeg, 80)
             .encode(
-                &vec![100; w * h * 3],
+                &vec![color; w * h * 3],
                 w as u16,
                 h as u16,
                 jpeg_encoder::ColorType::Rgb,
             )
             .unwrap();
+        jpeg
+    }
+    fn fixture(robot: bool, rows: u64, offset: u64) -> File {
+        let mut spool = tempfile::tempfile().unwrap();
+        let jpeg = image(robot, 100);
         for i in 0..rows {
             let ms = 1000 + i * 33;
             let mut f = json!({"state":{"x.vel":1,"arm":2},"age":0.02,"elapsed":i as f64*0.033,"bytes":jpeg.len(),"sent":{"operation":"drive","direction":"forward"},"speed":0.1});
@@ -483,6 +223,179 @@ mod tests {
         spool.rewind().unwrap();
         spool
     }
+
+    fn table(path: &Path) -> RecordBatch {
+        ParquetRecordBatchReaderBuilder::try_new(File::open(path).unwrap())
+            .unwrap()
+            .build()
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+    }
+    fn column<'a, T: Array + 'static>(batch: &'a RecordBatch, name: &str) -> &'a T {
+        batch
+            .column_by_name(name)
+            .unwrap()
+            .as_any()
+            .downcast_ref::<T>()
+            .unwrap()
+    }
+    fn jpeg<'a>(batch: &'a RecordBatch, name: &str, row: usize) -> &'a [u8] {
+        let image = column::<StructArray>(batch, &format!("observation.images.{name}"));
+        image
+            .column_by_name("bytes")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<BinaryArray>()
+            .unwrap()
+            .value(row)
+    }
+    fn meta(root: &Path, name: &str) -> Value {
+        serde_json::from_slice(&fs::read(root.join("meta").join(format!("{name}.json"))).unwrap())
+            .unwrap()
+    }
+    #[test]
+    fn synchronized_robot_images_and_timestamps_survive_parquet() {
+        let images = (0..5).map(|i| image(true, 40 * i)).collect::<Vec<_>>();
+        let sizes = images.iter().map(Vec::len).collect::<Vec<_>>();
+        for extra in [0, 11] {
+            let mut file = tempfile::tempfile().unwrap();
+            for ms in [0, 33, 100] {
+                let t = 1000 + ms;
+                let row = json!({"state":{"x.vel":0},"sent":{},"age":0.02,"bytes":sizes,
+                    "elapsed":ms as f64/1000.0,"motor_snapshot_ms":t+10,
+                    "captured_ms":[t,t+5,t+10,t+15,t+20+extra]});
+                writeln!(file, "{row}").unwrap();
+                for bytes in &images {
+                    file.write_all(bytes).unwrap();
+                }
+            }
+            file.rewind().unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let root = &dir.path().join("episode");
+            let result = export(file, root, false);
+            if extra > 0 {
+                assert_eq!(result.unwrap_err().to_string(), "unsynchronized capture");
+                continue;
+            }
+            assert_eq!(result.unwrap(), 3);
+            let data = table(&root.join("data").join(FIRST));
+            for (i, name) in RIG.iter().enumerate() {
+                assert_eq!(jpeg(&data, name, 1), images[i]);
+                assert_eq!(
+                    column::<Int64Array>(&data, &format!("capture_ms.{name}")).value(1),
+                    1033 + 5 * i as i64
+                );
+            }
+            let timing = meta(root, "capture_timing");
+            assert_eq!(timing["max_skew_ms"].as_f64(), Some(20.));
+            assert_eq!(timing["intervals_over_50ms"], 1);
+        }
+    }
+
+    #[test]
+    fn operator_actions_and_episode_metadata_survive_parquet() {
+        let bytes = image(false, 88);
+        let mut file = tempfile::tempfile().unwrap();
+        for (i, sent) in [
+            json!({}),
+            json!({"operation":"servo","joint":"left_elbow_flex.pos","target":2.0}),
+            json!({"operation":"drive","direction":"forward"}),
+            json!({}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let row = json!({"state":{"left_elbow_flex.pos":1.0,"x.vel":0.0},"sent":sent,"speed":0.1,
+                "bytes":bytes.len(),"elapsed":i as f64*0.25,"age":0.02});
+            writeln!(file, "{row}").unwrap();
+            file.write_all(&bytes).unwrap();
+        }
+        file.rewind().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = &dir.path().join("episode");
+        assert_eq!(export(file, root, false).unwrap(), 4);
+        let info = meta(root, "info");
+        assert_eq!(info["codebase_version"], "v3.0");
+        assert_eq!(info["fps"], 30);
+        assert_eq!(info["total_frames"], 4);
+        assert_eq!(info["total_episodes"], 1);
+        assert_eq!(
+            info["features"]["action"]["names"],
+            json!(["left_elbow_flex.pos", "x.vel"])
+        );
+        let timing = meta(root, "capture_timing");
+        assert_eq!(timing["measured_fps"].as_f64(), Some(4.));
+        assert_eq!(timing["intervals_over_50ms"], 3);
+        assert_eq!(timing["max_interval_ms"].as_f64(), Some(250.));
+        let data = table(&root.join("data").join(FIRST));
+        assert_eq!(jpeg(&data, "operator", 0), bytes);
+        let actions = column::<FixedSizeListArray>(&data, "action");
+        assert_eq!(
+            actions
+                .values()
+                .as_any()
+                .downcast_ref::<Float32Array>()
+                .unwrap()
+                .values()
+                .as_ref(),
+            &[1., 0., 2., 0., 1., 0.1, 1., 0.]
+        );
+        assert_eq!(column::<Float32Array>(&data, "timestamp").value(3), 0.75);
+        assert_eq!(
+            column::<Float32Array>(&data, "feedback_age_seconds").value(1),
+            0.02
+        );
+        assert_eq!(column::<Int64Array>(&data, "frame_index").value(3), 3);
+        let tasks = table(&root.join("meta/tasks.parquet"));
+        assert_eq!(column::<StringArray>(&tasks, "task").value(0), TASK);
+        assert_eq!(column::<Int64Array>(&tasks, "task_index").value(0), 0);
+        let episode = table(&root.join("meta/episodes").join(FIRST));
+        assert_eq!(
+            column::<Int64Array>(&episode, "dataset_to_index").value(0),
+            4
+        );
+        assert_eq!(
+            column::<ListArray>(&episode, "stats/action/count")
+                .value(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .value(0),
+            4
+        );
+        assert_eq!(meta(root, "stats")["action"]["max"][0].as_f64(), Some(2.));
+    }
+    #[test]
+    fn reject_clock_regression_and_missing_state() {
+        for state in [json!({}), json!({"x.vel":0})] {
+            let bytes = image(false, 90);
+            let mut file = tempfile::tempfile().unwrap();
+            for feedback in [json!({"x.vel":0}), state] {
+                let row = json!({"state":feedback,"age":0,"elapsed":0,"bytes":bytes.len()});
+                writeln!(file, "{row}").unwrap();
+                file.write_all(&bytes).unwrap();
+            }
+            file.rewind().unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            assert!(export(file, &dir.path().join("episode"), false).is_err());
+        }
+    }
+    #[test]
+    fn truncated_image_does_not_publish_a_partial_episode() {
+        let file = fixture(true, 2, 7);
+        file.set_len(file.metadata().unwrap().len() - 1).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("episode");
+        let error = export(file, &root, true).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
     #[test]
     fn native_episode() {
         for robot in [false, true] {
@@ -501,9 +414,20 @@ mod tests {
         }
     }
     #[test]
+    #[ignore = "offline input for the optional LeRobot reader check"]
+    fn export_lerobot_fixtures() {
+        let parent = std::path::PathBuf::from(std::env::var_os("STUDIO_FIXTURE_DIR").unwrap());
+        for (name, robot) in [("desktop", false), ("robot", true)] {
+            let root = parent.join(name);
+
+            assert_eq!(export(fixture(robot, 33, 7), &root, false).unwrap(), 33);
+        }
+    }
+
+    #[test]
     fn reject_unmatched_feedback() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(export(fixture(true, 1, 53), dir.path(), false).is_err());
+        assert!(export(fixture(true, 1, 53), &dir.path().join("episode"), false).is_err());
     }
     #[test]
     #[ignore = "requires hardware encoder and FFmpeg"]

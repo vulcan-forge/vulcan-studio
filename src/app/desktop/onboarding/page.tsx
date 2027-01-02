@@ -1,5 +1,6 @@
 'use client';
 
+import studioMark from '@/studio-mark';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
@@ -57,7 +58,7 @@ export default function OnboardingPage() {
                             <div className="relative">
                                 <div className="absolute inset-0 rounded-3xl bg-orange-400/35 blur-2xl" />
                                 <div className="relative rounded-3xl border border-amber-200/20 bg-slate-950/55 p-4 shadow-2xl">
-                                    <Image src="/assets/logo/SourcceyLogo.png" alt="Vulcan Studio" width={76} height={76} priority />
+                                    <Image src={studioMark} alt="Vulcan Studio" width={76} height={76} priority />
                                 </div>
                             </div>
                             <h1 className="mt-8 text-5xl leading-[1.05] font-semibold tracking-tight sm:text-6xl">

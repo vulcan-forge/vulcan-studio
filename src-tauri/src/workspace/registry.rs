@@ -552,9 +552,16 @@ pub(super) async fn desktop_control(token: &str, body: Value) -> std::result::Re
     desktop_tool(token, body).await
 }
 
-pub(super) async fn camera_preview(token: &str, body: Value) -> std::result::Result<Value, String> {
-    if body["name"] != "get_robot_camera" {
-        return Err("Invalid camera request.".into());
+pub(super) fn is_desktop_read(body: &Value) -> bool {
+    matches!(
+        body["name"].as_str(),
+        Some("get_robot_camera" | "get_robot_status" | "get_robot_observations")
+    )
+}
+
+pub(super) async fn desktop_read(token: &str, body: Value) -> std::result::Result<Value, String> {
+    if !is_desktop_read(&body) {
+        return Err("Invalid desktop read request.".into());
     }
     desktop_tool(token, body).await
 }
@@ -865,6 +872,11 @@ pub async fn browser_tool(token: &str, name: &str, args: &Value) -> Value {
     }
 }
 async fn new_workspace() -> Result<Json<Value>> {
+    let token = create_workspace()?;
+    Ok(Json(json!({"token":token,"expiresIn":TTL.as_secs()})))
+}
+
+pub(super) fn create_workspace() -> Result<String> {
     let mut s = store();
     cleanup(&mut s);
     if s.workspaces.len() >= 256 {
@@ -897,7 +909,7 @@ async fn new_workspace() -> Result<Json<Value>> {
             created: Instant::now(),
         },
     );
-    Ok(Json(json!({"token":token,"expiresIn":TTL.as_secs()})))
+    Ok(token)
 }
 async fn session(h: HeaderMap) -> Result<Json<Value>> {
     let a = owner(&h)?;
@@ -1358,6 +1370,57 @@ mod tests {
         assert_eq!(response["data"]["error"], "Robot not found in this workspace.");
     }
 
+    // Isolate dispatch overhead with a deterministic missing robot. Never sends a robot command.
+    #[tokio::test]
+    #[ignore = "manual local transport benchmark"]
+    async fn benchmark_desktop_read() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let url = format!("http://{}/registry/tool", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router()).await.unwrap() });
+        let token = create_workspace().unwrap();
+        trust_native_owner(&token);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let body = json!({"name":"get_robot_observations","arguments":{"robot_id":"missing"}});
+        let expected = desktop_read(&token, body.clone()).await.unwrap();
+        assert_eq!(expected["ok"], false);
+        for count in [10, 500] {
+            for direct in [false, true] {
+                let start = Instant::now();
+                for _ in 0..count {
+                    let reply = if direct {
+                        desktop_read(&token, body.clone()).await.unwrap()
+                    } else {
+                        let response = client.post(&url).bearer_auth(&token)
+                            .header("x-vulcan-workspace", &token)
+                            .json(&body).send().await.unwrap();
+                        let ok = response.status().is_success();
+                        let data = response.json::<Value>().await.unwrap();
+                        json!({"ok":ok,"data":data})
+                    };
+                    assert_eq!(reply, expected);
+                }
+                eprintln!("{count} reads, direct={direct}, elapsed {:?}", start.elapsed());
+            }
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn desktop_reads_preserve_registry_errors() {
+        let token = create_workspace().unwrap();
+        trust_native_owner(&token);
+        for name in ["get_robot_status", "get_robot_observations"] {
+            let body = json!({"name":name,"arguments":{"robot_id":"missing"}});
+            for credential in ["invalid", token.as_str()] {
+                let mut headers = HeaderMap::new();
+                headers.insert(axum::http::header::AUTHORIZATION, format!("Bearer {credential}").parse().unwrap());
+                let (_, Json(expected)) = robot_tool(headers, Json(body.clone())).await.unwrap_err();
+                let reply = desktop_read(credential, body.clone()).await.unwrap();
+                assert_eq!(reply, json!({"ok":false,"data":expected}));
+            }
+        }
+    }
+
     #[tokio::test]
     async fn desktop_preview_preserves_camera_scope_and_request_limits() {
         let root = new_workspace().await.unwrap().0["token"].as_str().unwrap().to_owned();
@@ -1365,19 +1428,19 @@ mod tests {
         let ctx = json!({"voiceImageOnly":true,"state":{},"image":{"camera":"front","jpegBase64":"abcd"}});
         let lease = studio_session(&root, Some("selected"), &ctx).unwrap();
         let request = json!({"name":"get_robot_camera","arguments":{"camera":"front"}});
-        let result = camera_preview(&lease.token, request.clone()).await.unwrap();
+        let result = desktop_read(&lease.token, request.clone()).await.unwrap();
         assert_eq!(result, json!({"ok":true, "data":ctx["image"]}));
-        assert_eq!(camera_preview("invalid", request.clone()).await.unwrap()["ok"], false);
+        assert_eq!(desktop_read("invalid", request.clone()).await.unwrap()["ok"], false);
         for args in [json!({"camera":"wrist"}), json!({"camera":"front","robot_id":"other"}),
                      json!({"camera":"front","if_frame_id":"initial"})] {
             let mut other = request.clone();
             other["arguments"] = args;
-            assert_eq!(camera_preview(&lease.token, other).await.unwrap()["ok"], false);
+            assert_eq!(desktop_read(&lease.token, other).await.unwrap()["ok"], false);
         }
-        assert!(camera_preview(&root, json!({"name":"drive_robot"})).await.is_err());
+        assert!(desktop_read(&root, json!({"name":"drive_robot"})).await.is_err());
         let mut large = request;
         large["arguments"]["camera"] = Value::String("x".repeat(TOOL_BODY_LIMIT));
-        assert!(camera_preview(&root, large).await.is_err());
+        assert!(desktop_read(&root, large).await.is_err());
     }
 
     #[tokio::test]

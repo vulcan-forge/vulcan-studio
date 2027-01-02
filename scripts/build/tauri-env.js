@@ -6,7 +6,7 @@
 //   other commands to the Tauri CLI, then normalizes artifact filenames.
 // - How it works: parses `.env` locally, merges required keys into `process.env`,
 //   then spawns the `tauri` binary with inherited stdio.
-const { chmodSync, copyFileSync, existsSync, readFileSync, rmSync } = require('fs');
+const { existsSync, readFileSync } = require('fs');
 const { join } = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { finalizeArtifactNames } = require('./artifact-names');
@@ -102,57 +102,13 @@ if (shouldRunReleaseFlow(args)) {
     process.exit(release.status ?? 1);
 }
 
-function stageUvResource() {
-    // Release installers bundle uv for optional package setup. Shell development
-    // does not require uv or any robot runtime resources.
-    if (args[0] !== 'build') return () => {};
-
-    const executableName = process.platform === 'win32' ? 'uv.exe' : 'uv';
-    const destination = join(process.cwd(), 'src-tauri', 'resources', 'uv', executableName);
-    // Official release flows may have already staged a platform-specific uv.
-    if (existsSync(destination)) return () => {};
-
-    const locator = process.platform === 'win32' ? ['where.exe', ['uv.exe']] : ['which', ['uv']];
-    const located = spawnSync(locator[0], locator[1], { encoding: 'utf8' });
-    const source = located.status === 0 ? String(located.stdout).split(/\r?\n/, 1)[0].trim() : '';
-    if (!source || !existsSync(source)) {
-        console.error('[tauri-env] uv is required for release builds. Install uv and ensure it is on PATH.');
-        process.exit(1);
-    }
-
-    copyFileSync(source, destination);
-    if (process.platform !== 'win32') chmodSync(destination, 0o755);
-    console.log(`[tauri-env] Staged ${executableName} from ${source}.`);
-    return () => {
-        if (existsSync(destination)) rmSync(destination);
-        console.log(`[tauri-env] Removed staged ${executableName}.`);
-    };
-}
-
-const cleanupStagedUv = stageUvResource();
-let cleanedUp = false;
-const cleanup = () => {
-    if (cleanedUp) return;
-    cleanedUp = true;
-    cleanupStagedUv();
-};
-
-const effectiveArgs = [...args];
-if (args[0] === 'dev') {
-    // Tauri validates even unused bundle resources during dev. Keep the shell
-    // runnable before the developer opts into a Python package.
-    const separator = effectiveArgs.indexOf('--');
-    effectiveArgs.splice(separator < 0 ? effectiveArgs.length : separator, 0,
-        '--config', JSON.stringify({ bundle: { resources: ['resources/uv/README.txt'] } }));
-}
-
-const child = spawn(bin, effectiveArgs, { stdio: 'inherit', env: process.env });
+const child = spawn(bin, args, { stdio: 'inherit', env: process.env });
 
 child.on('exit', (code) => {
     let finalCode = code ?? 1;
-    if (finalCode === 0 && effectiveArgs[0] === 'build') {
+    if (finalCode === 0 && args[0] === 'build') {
         try {
-            finalizeArtifactNames({ args: effectiveArgs });
+            finalizeArtifactNames({ args });
         } catch (error) {
             console.error(
                 `[tauri-env] Failed to finalize artifact names: ${error instanceof Error ? error.message : String(error)}`
@@ -160,12 +116,10 @@ child.on('exit', (code) => {
             finalCode = 1;
         }
     }
-    cleanup();
     process.exit(finalCode);
 });
 
 child.on('error', (error) => {
-    cleanup();
     console.error(`[tauri-env] Failed to start Tauri: ${error.message}`);
     process.exit(1);
 });

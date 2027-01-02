@@ -57,8 +57,9 @@ try {
     if (process.argv.includes('--check')) process.exit(0);
     const buildArguments = process.argv.slice(2).filter((argument) => argument !== '--check');
     tools.cleanBundles();
-    const cleanup = tools.stageUv();
-    try { tools.runTauriBuild(buildArguments); verify(); require('../release/artifacts').collect(); } finally { cleanup(); }
+    tools.runTauriBuild(buildArguments);
+    verify();
+    require('../release/artifacts').collect();
     console.log('[release] Signed and notarized macOS release completed successfully.');
 } catch (error) {
     console.error(`[release] ${error instanceof Error ? error.message : String(error)}`);

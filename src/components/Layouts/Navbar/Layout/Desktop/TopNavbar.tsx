@@ -1,5 +1,6 @@
 ﻿'use client';
 
+import studioMark from '@/studio-mark';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
@@ -80,7 +81,7 @@ export const DesktopTopNavbar = () => {
                 <div className="flex h-full w-full items-center">
                     <Link href="/desktop/" className="flex w-128 items-center gap-2 text-2xl font-bold">
                         <Image
-                            src="/assets/logo/SourcceyLogo.png"
+                            src={studioMark}
                             alt="Sourccey Logo"
                             width={48}
                             height={48}

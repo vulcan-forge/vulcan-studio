@@ -1,9 +1,8 @@
-const { copyFileSync, existsSync, rmSync, chmodSync } = require('fs');
+const { existsSync, rmSync } = require('fs');
 const { join } = require('path');
 const { spawnSync } = require('child_process');
 
 const bundleDir = join(process.cwd(), 'src-tauri', 'target', 'release', 'bundle');
-const bundledUv = join(process.cwd(), 'src-tauri', 'resources', 'uv', 'uv');
 
 /** @param {string} message */
 function fail(message) {
@@ -52,15 +51,6 @@ function cleanBundles() {
     rmSync(bundleDir, { recursive: true, force: true });
 }
 
-function stageUv() {
-    const uvSource = requireCommand('uv', 'Install uv and ensure it is available on PATH.');
-    if (existsSync(bundledUv)) fail(`Refusing to overwrite existing staged uv resource: ${bundledUv}`);
-    copyFileSync(uvSource, bundledUv);
-    chmodSync(bundledUv, 0o755);
-    console.log(`[release] Staged native uv resource from ${uvSource}.`);
-    return () => { if (existsSync(bundledUv)) rmSync(bundledUv); };
-}
-
 /** @param {string[]} [args] */
 function runTauriBuild(args = []) {
     const previousReleaseBuild = process.env.VULCAN_RELEASE_BUILD;
@@ -73,4 +63,4 @@ function runTauriBuild(args = []) {
     }
 }
 
-module.exports = { assertUpdaterSigningEnvironment, cleanBundles, bundleDir, existsSync, fail, requireCommand, run, runTauriBuild, stageUv };
+module.exports = { assertUpdaterSigningEnvironment, cleanBundles, bundleDir, existsSync, fail, requireCommand, run, runTauriBuild };

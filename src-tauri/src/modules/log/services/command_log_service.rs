@@ -143,7 +143,7 @@ impl CommandLogService {
             .collect();
 
         // Calculate pagination metadata
-        let total_pages = (total + page_size - 1) / page_size; // Ceiling division
+        let total_pages = total.div_ceil(page_size); // Ceiling division
         let has_next = page < total_pages;
         let has_previous = page > 1;
 

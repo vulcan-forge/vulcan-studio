@@ -65,7 +65,7 @@ control, use an authorized external MCP client. The desktop's built-in
 chat tools do not include camera control. Robot calls follow the existing account
 and metering checks. The local Stop buttons remain available independently.
 
-For a hardware-free check, run `uv run scripts/test/test-teleop-slam.py --watch`
+For a hardware-free check, run `python scripts/test/test-teleop-slam.py --watch`
 from the desktop checkout with the sibling `sourccey-slam` release binary built.
 The test uses scripted movement and simulated LiDAR. It makes no Astra calls.
 

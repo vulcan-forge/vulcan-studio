@@ -2,7 +2,7 @@
 //! but cannot open devices, supply images, read credentials or choose a model.
 use super::{
     astra::{self, Astra},
-    execution, robot_io,
+    execution, ROBOTS,
 };
 use crate::services::directory::directory_service::DirectoryService;
 use serde_json::{json, Value};
@@ -26,6 +26,7 @@ struct Pending {
 struct Session {
     id: String,
     nonce: String,
+    epoch: String,
     ip: String,
     gestures: String,
     running: bool,
@@ -243,12 +244,8 @@ impl Session {
         if self.last.elapsed() > GAP || self.started.elapsed() > Duration::from_secs(300) {
             return Err("Session expired. Stopped.".into());
         }
-        if self
-            .recording
-            .as_ref()
-            .is_some_and(|r| r.epoch != connection["linkEpoch"])
-        {
-            return Err("Recording connection changed.".into());
+        if self.epoch != connection["linkEpoch"] {
+            return Err("Robot connection changed. Start Teleoperator again.".into());
         }
         self.last = now;
         if !self.running {
@@ -289,10 +286,10 @@ impl Session {
                     self.pending = None;
                     let mut control = command(&action)?;
                     if action != "hold" {
+                        control["linkEpoch"] = json!(self.epoch);
                         control["controllerId"] = json!("camera-teleop");
                         control["sequence"] = json!(chrono::Utc::now().timestamp_micros());
-                        sent = robot_io::request(
-                            &execution::app()?,
+                        sent = ROBOTS.request(
                             "control",
                             json!({"ipAddress":self.ip,"control":control}),
                         )
@@ -424,6 +421,7 @@ pub async fn native(token: &str, action: &str, body: &Value) -> Result<Value> {
             id: id.into(),
             ip: ip.into(),
             nonce: nonce.into(),
+            epoch: connection["linkEpoch"].as_str().ok_or("Missing robot link epoch.")?.into(),
             started: now,
             last: now,
             gestures: gestures.into(),
@@ -471,6 +469,7 @@ mod tests {
             session: Some(Session {
                 id: "robot".into(),
                 nonce: "private ticket".into(),
+                epoch: "test".into(),
                 ip: "192.168.1.2".into(),
                 gestures: "private mappings".into(),
                 running: true,

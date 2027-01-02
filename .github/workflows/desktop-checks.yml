@@ -51,12 +51,15 @@ jobs:
           workspaces: src-tauri
           key: checks-linux-x64
           cache-on-failure: false
+      - name: Check Rust setup and robot microphone watchdog
+        run: |
+          cargo test --locked --manifest-path setup/Cargo.toml
+          cargo test --locked --manifest-path packages/audio-guard/Cargo.toml
       - name: Linux prerequisites
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
       - name: Compile Studio and its tests with warnings treated as errors
         env:
-          TAURI_CONFIG: '{"bundle":{"resources":["resources/uv/README.txt"]}}'
           RUSTFLAGS: -D warnings
         run: cargo check --manifest-path src-tauri/Cargo.toml --locked --all-targets

@@ -1,8 +1,13 @@
-# Vulcan Studio SDK
+# Vulcan Studio TypeScript adapters
 
 Declare what your robot supports and read its latest Studio observation.
 This MIT TypeScript source package runs in a browser or desktop app with
 no runtime dependencies. Import from your checkout with a TS bundler.
+
+The [Vulcan SDK client](https://github.com/vulcan-forge/vulcan-sdk/tree/main/crates/vulcan-client)
+owns Studio's LAN sessions. It handles
+protocol 3 observations, video, commands and connection recovery. TypeScript
+describes supported hardware and presents live data to the UI.
 
 ## Add an adapter
 
@@ -62,7 +67,7 @@ Avoid embedding image data in telemetry streams or logs.
 ## Support a different wire format
 
 Implement [RobotAdapter](adapters.ts) to normalize a trusted integration’s
-status and frames, or translate packets in a native bridge and use
+status and frames, or implement a transport in the Rust client and use
 `defineAdapter`. Registration alone does not install a driver or add hardware
 commands. Discovery, connection, control ownership, motion, stops and camera
 permissions stay with the host. Never execute code supplied by a device.

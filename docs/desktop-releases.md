@@ -57,7 +57,9 @@ rerun the failed job for the same tag when possible. Never move a published tag.
 ## Local build validation
 
 To reproduce the native compilation locally after `bun run build:frontend`, run
-`bun run build:ci`. It requires uv and the platform's Tauri prerequisites, verifies
+`bun run build:ci`. Install the platform's Tauri prerequisites first. On
+Windows, also run `rustup target add aarch64-unknown-linux-musl x86_64-unknown-linux-musl`
+to compile the two robot microphone watchdogs. The build verifies
 the exported frontend against the current source, and builds a debug executable
 using the locked Rust dependencies. It skips bundling and signing. It does not
 load `.env` signing credentials; Apple and updater signing variables are removed

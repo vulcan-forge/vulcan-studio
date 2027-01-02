@@ -12,7 +12,6 @@ function findArtifacts(suffixes) {
 
 function preflight() {
     if (process.platform !== 'linux') tools.fail('The Linux release flow must run on Linux.');
-    tools.requireCommand('uv', 'Install uv and ensure it is available on PATH.');
     tools.requireCommand('pkg-config', 'Install the Tauri Linux build prerequisites.');
     tools.assertUpdaterSigningEnvironment();
     console.log('[release] Linux release preflight passed.');
@@ -32,8 +31,9 @@ try {
     if (process.argv.includes('--check')) process.exit(0);
     const buildArguments = process.argv.slice(2).filter((argument) => argument !== '--check');
     tools.cleanBundles();
-    const cleanup = tools.stageUv();
-    try { tools.runTauriBuild(buildArguments); verify(); require('../release/artifacts').collect(); } finally { cleanup(); }
+    tools.runTauriBuild(buildArguments);
+    verify();
+    require('../release/artifacts').collect();
     console.log('[release] Linux release completed successfully.');
 } catch (error) {
     console.error(`[release] ${error instanceof Error ? error.message : String(error)}`);
