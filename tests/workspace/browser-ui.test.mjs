@@ -141,6 +141,7 @@ await page.addInitScript(({ frame,profile }) => {
       if (command === 'workspace_info') return { binaryPreview:true, origin: 'http://127.0.0.1:9999', endpoint: 'ws://127.0.0.1:9999/ws', socketEndpoint: 'ws://127.0.0.1:9999/ws?token=test' };
       if (command === 'workspace_request') {
         if (args.area === 'robots' && args.action === 'ssh') {
+          if (args.body?.op === 'start_status') return {ok:true,data:{actionsEnabled:true}};
           if (args.body.op === 'save') state.savedSSH=true;
           if (args.body.op === 'forget') state.savedSSH=false;
           return {ok:true,data:{user:'sourccey',saved:!!state.savedSSH}};
@@ -159,6 +160,12 @@ await page.addInitScript(({ frame,profile }) => {
         }
         if (args.area === 'robots') {
           if (args.action === 'start') {
+            if (state.lanRestricted) return {ok:true,data:{accepted:true}};
+            if (state.rejectStart) return {ok:false,data:{error:"Set up SSH to start."}};
+            if (state.delayedStartup) {
+              setTimeout(()=>{state.standby=false;},2400);
+              return {ok:true,data:{accepted:true}};
+            }
             await new Promise(resolve=>setTimeout(resolve,650));
             state.standby=false;
             return {ok:false,data:{error:"SSH timed out."}};
@@ -356,7 +363,7 @@ await page.addInitScript(({ frame,profile }) => {
     constructor() { super(); setTimeout(() => this.onopen?.(), 0); }
     send(raw) {
       const data = JSON.parse(raw);
-      const robot={id:'lan-test',name:'Sourccey',model:'Mobile manipulator',battery:75,latency:12,temperature:24,signal:90,readOnly:false,bridgeId:'desktop-lan',ipAddress:'192.168.1.20',commandPort:5555,observationPort:5556};
+      const robot={id:'lan-test',name:'Sourccey',model:'Mobile manipulator',battery:75,latency:12,temperature:24,signal:90,readOnly:false,bridgeId:'desktop-lan',firmwareVersion:'0.0.3-rc.1',runtimeVersion:'0.0.1',ipAddress:'192.168.1.20',commandPort:5555,observationPort:5556};
       if (data.type === 'discover') state.dropDiscovery=()=>{ this.close(); this.onclose?.(); };
       if (data.type === 'discover') setTimeout(() => this.onmessage?.({ data: JSON.stringify({ type: 'discovered', robots: state.fleetTest?[robot,{...robot,id:'lan-two',ipAddress:'192.168.1.21'}]:state.hasRobot?[robot]:[] }) }), 0);
       if (data.type === 'connect' && state.rejectOnce) {
@@ -439,7 +446,7 @@ try {
   assert.deepEqual(await page.evaluate(()=>window.__workspaceTest.clickedEndpoint),
     {bridgeId:"desktop-lan",ipAddress:"192.168.1.20",commandPort:5555,observationPort:5556});
   await page.evaluate(()=>window.__workspaceTest.finishDiscovery());
-  await page.getByText("192.168.1.22",{exact:true}).waitFor();
+  await page.getByText("192.168.1.22 \u00b7 Firmware v0.0.3-rc.1",{exact:true}).waitFor();
   await page.getByRole('button',{name:'Connect',exact:true}).first().click();
   await page.getByRole('button',{name:'Connect an agent'}).waitFor();
   assert.deepEqual(await page.evaluate(()=>window.__workspaceTest.calls.find(c=>c.command==='workspace_request'&&c.args.area==='ai'&&c.args.action==='discover')?.args.body),{});
@@ -470,11 +477,43 @@ try {
   await view("Controls");
   const surface = selector => page.locator(selector).evaluate(el=>getComputedStyle(el).backgroundColor);
   assert.equal(await surface(".chat-main"),await surface(".station-panel"));
+  const versions = robot.locator(".station-versions");
+  const firmware = versions.locator("summary");
+  assert.equal(await firmware.innerText(), "Firmware v0.0.3-rc.1");
+  assert.equal(await versions.locator("span").isVisible(), false);
+  await firmware.click();
+  assert.equal(await versions.locator("span").innerText(), "Runtime v0.0.1");
+  await firmware.click();
   const power=robot.locator("footer.studio-power");
   assert.equal(await robot.locator(".robot-stop").count(),1);
   await power.getByRole("button",{name:"Stop robot"}).waitFor();
-  await page.evaluate(()=>{window.__workspaceTest.standby=true;});
+  await page.evaluate(()=>{Object.assign(window.__workspaceTest,{standby:true,lanRestricted:true});});
+  await power.getByText("Actions off",{exact:true}).waitFor();
+  await power.getByRole("button",{name:"Start robot"}).click();
+  await power.getByText(/Studio has no control/).waitFor({timeout:16000});
+  assert.equal(await power.getByRole("button",{name:"Start robot"}).isDisabled(),true);
+  assert.equal(await power.getByRole("button",{name:"Stop robot"}).isEnabled(),true);
+  await page.evaluate(()=>{Object.assign(window.__workspaceTest,{lanRestricted:false,standby:false});});
+  await power.getByText("Started",{exact:true}).waitFor();
+  await page.evaluate(()=>{Object.assign(window.__workspaceTest,{standby:true,rejectStart:true});});
   await page.getByText("Robot stopped",{exact:true}).waitFor();
+  assert.equal(await power.getByRole("button",{name:"Stop robot"}).count(),0);
+  await power.getByRole("button",{name:"Start robot"}).click();
+  await power.getByText("Set up SSH to start.",{exact:true}).waitFor({timeout:4000});
+  assert.equal(await power.getByRole("button",{name:"Stop robot"}).count(),0);
+  await page.evaluate(()=>{Object.assign(window.__workspaceTest,{rejectStart:false,delayedStartup:true});});
+  await power.getByRole("button",{name:"Start robot"}).click();
+  await power.getByText(/Checking robot status/).waitFor();
+  await page.waitForTimeout(1650);
+  assert.equal(await power.getByRole("button",{name:"Start robot"}).isDisabled(),true);
+  assert.equal(await power.getByRole("button",{name:"Stop robot"}).isEnabled(),true);
+  await power.getByText("Started",{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.__workspaceTest.calls.filter(c=>c.args?.action==="start").length),3);
+  const countStarts = () => page.evaluate(()=>window.__workspaceTest.calls.filter(c=>c.args?.area==="robots" && c.args.action==="start").length);
+  const beforeLostReply = await countStarts();
+  await page.evaluate(()=>{Object.assign(window.__workspaceTest,{standby:true,delayedStartup:false});});
+  await power.getByText("Actions off",{exact:true}).waitFor();
+  assert.equal(await power.getByRole("button",{name:"Stop robot"}).count(),0);
   await power.getByRole("button",{name:"Start robot"}).click();
   await power.getByText("Sending start request",{exact:true}).waitFor({timeout:3000});
   assert.equal(await power.getByRole("button",{name:"Start robot"}).getAttribute("aria-busy"),"true");
@@ -516,7 +555,7 @@ try {
   assert.equal(await logTools.getByText(/Relay connected/).count(),0);
   await logsButton.click();
   await scrollBody.evaluate(el=>{el.scrollTop=0});
-  assert.equal(await page.evaluate(()=>window.__workspaceTest.calls.filter(c=>c.args?.action==="start").length),1);
+  assert.equal(await countStarts(), beforeLostReply + 1);
   assert.equal(await robot.getByText(/SSH timed out|Confirm start|Waiting for live status/).count(),0);
   console.log("PASS single footer start, telemetry overrides late SSH failure, no repeat");
   await view('Status');

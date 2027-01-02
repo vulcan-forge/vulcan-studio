@@ -140,6 +140,10 @@ async fn run(session: Session, start: bool) -> Result<Value, String> {
         {
             return Err("Check robot status.".into());
         }
+        if !start {
+            // Never pass remote logs, command output or permissions through to the UI.
+            return Ok(json!({"actionsEnabled":result["actions_enabled"].as_bool()}));
+        }
         Ok(json!({"accepted":true}))
     })
     .await
@@ -232,6 +236,16 @@ pub(super) async fn settings(token: &str, body: Value) -> Result<Value, String> 
         || snapshot["connection"]["ipAddress"] != ip.to_string()
     {
         return Err("Reconnect this robot.".into());
+    }
+    if body["op"] == "start_status" {
+        // SSH can confirm Start even when the LAN channel is observation-only.
+        // Diagnose that mismatch without using SSH to grant motion or retry Start.
+        check(&snapshot, &ip.to_string())?;
+        let saved = old.ok_or("No saved robot login.")?;
+        let pin = saved["pin"].as_str().filter(|p| !p.is_empty()).ok_or("Verify the saved host key.")?;
+        let (session, _) = login(ip, saved["user"].as_str().unwrap_or(""),
+            saved["password"].as_str().unwrap_or(""), pin).await?.map_err(|_| "Check the saved host key.")?;
+        return run(session, false).await;
     }
     if body["op"] == "motor_log" {
         check(&snapshot, &ip.to_string()).map_err(|_| "Wait for a connected, idle robot with actions off.")?;

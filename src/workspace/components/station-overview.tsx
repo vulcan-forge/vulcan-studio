@@ -1,4 +1,5 @@
 import { Activity, Camera, Cpu, Bot } from "lucide-react";
+import type { Robot } from "../lib/protocol";
 
 type Reading = { connected?: boolean; healthy?: boolean; age_s?: number };
 type Sample = {
@@ -15,13 +16,27 @@ export const cameraKeys = ["front_left", "front_bottom", "front_right", "wrist_l
 const joints = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"];
 const title = (key: string) => key.charAt(0).toUpperCase() + key.slice(1).replaceAll("_", " ");
 
-export function robotIdentity(robot?: { name: string; model: string; ipAddress?: string; kioskVersion?: string },
+type IdentitySource = Pick<Robot, "name" | "model" | "ipAddress" | "bridgeId" | "kioskVersion" | "hostVersion" | "firmwareVersion" | "runtimeVersion">;
+
+function cleanVersion(value?: string) {
+  return typeof value === "string" && /^v?\d+\.\d+\.\d+(?:[-+][a-z0-9.+-]+)?$/i.test(value)
+    ? value.replace(/^v/i, "") : undefined;
+}
+
+export function robotIdentity(robot?: IdentitySource,
   host?: { address: string; version?: string }) {
   const parts = robot?.name.split(/\s+·\s+/) || [];
   const ip = host?.address || robot?.ipAddress || parts.find(v => /^\d+(?:\.\d+){3}$/.test(v));
-  const version = host?.version || robot?.kioskVersion || parts.find(v => /^v\d+\./.test(v));
+  // Older native LAN packets mislabeled the runtime as kiosk_version.
+  // Never infer an installed release from that field or a LAN display name.
+  const native = robot?.bridgeId === "desktop-lan";
+  const legacy = native && !robot.firmwareVersion && !robot.hostVersion;
+  const runtimeVersion = cleanVersion(robot?.runtimeVersion ?? host?.version ?? robot?.hostVersion ??
+    (legacy ? robot?.kioskVersion : undefined));
+  const firmwareVersion = cleanVersion(robot?.firmwareVersion ?? (legacy ? undefined : robot?.kioskVersion) ??
+    (native ? undefined : parts.find(v => /^v\d+\./.test(v))));
   const name = parts.find(v => v !== ip && !/^v\d+\./.test(v)) || robot?.model || "Sourccey";
-  return { name: name === "sourccey" ? "Sourccey" : name, ip, version: version?.replace(/^v/i, "") };
+  return { name: name === "sourccey" ? "Sourccey" : name, ip, firmwareVersion, runtimeVersion };
 }
 
 // Keep the canonical spelling in transcripts. The robot's speech engine
@@ -30,12 +45,20 @@ export function speakerText(text:string){
   return text.replace(/\bSourccey\b/gi,"Source-ee");
 }
 
+export function DiscoveryIdentity({ robot }: { robot: IdentitySource }) {
+  const info = robotIdentity(robot);
+  const details = [info.ip, info.firmwareVersion && "Firmware v" + info.firmwareVersion].filter(Boolean);
+  return <strong className="discovery-name">{info.name}<small>{details.join(" · ")}</small></strong>;
+}
+
 export function Identity({ info }: { info: ReturnType<typeof robotIdentity> }) {
   return <div className="station-identity">
     <strong>{info.name}</strong>
-    {info.name==="Sourccey" && <small className="robot-pronunciation" title="Pronounced Source-ee">SOURCE-ee</small>}
     <span>IP <b>{info.ip || "Unavailable"}</b></span>
-    <span>Firmware Version <b>{info.version ? "v" + info.version : "Unknown"}</b></span>
+    <details className="station-versions">
+      <summary>Firmware <b>{info.firmwareVersion ? "v" + info.firmwareVersion : "Unknown"}</b></summary>
+      <span>Runtime <b>{info.runtimeVersion ? "v" + info.runtimeVersion : "Unknown"}</b></span>
+    </details>
   </div>;
 }
 
