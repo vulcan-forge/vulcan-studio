@@ -27,37 +27,39 @@ export function StartActions({quietGap, stopStatus, robot, ip, fresh, commandsRe
     const timer = window.setInterval(() => setSeconds(Math.floor((Date.now()-since)/1000)), 1000);
     return () => window.clearInterval(timer);
   }, [pending]);
-  const request = useRef(0);
+  const request = useRef({ generation: 0 });
   const startButton = useRef<HTMLButtonElement>(null);
   const running = fresh && enabled === true;
   const available = fresh && commandsReady && enabled === false && !owner && !busy && !!ip;
 
+  if (running && (pending || message)) {
+    setPending(false);
+    setMessage("");
+  }
+
   // Navigation from chat and browser can reveal the control, never activate it.
   useEffect(() => {
+    const session = request.current;
     const reveal = (event: Event) => {
       const detail = (event as CustomEvent).detail;
       if (detail?.robot === robot && detail.panel === "start") startButton.current?.scrollIntoView({block:"nearest"});
     };
     window.addEventListener("studio-setup", reveal);
     return () => {
-      request.current++;
+      session.generation++;
       window.removeEventListener("studio-setup", reveal);
     };
-  }, [robot]);
+  }, [robot, request]);
 
   useEffect(() => {
-    if (running) {
-      request.current++;
-      setPending(false);
-      setMessage("");
-    }
-  }, [running]);
+    if (running) request.current.generation++;
+  }, [running, request]);
 
   const submit = async () => {
     if (!available || pending) return;
     // Start disables itself immediately. Keep the keyboard target in Controls.
     startButton.current?.closest<HTMLElement>("#robot-panel")?.focus({preventScroll:true});
-    const id = ++request.current;
+    const id = ++request.current.generation;
     setSeconds(0);
     setChecking(false);
     setPending(true);
@@ -72,15 +74,15 @@ export function StartActions({quietGap, stopStatus, robot, ip, fresh, commandsRe
     } catch {
       failure = "Start unconfirmed";
     }
-    if (id !== request.current) return;
+    if (id !== request.current.generation) return;
     setChecking(true);
     // A late or lost SSH reply does not mean that the command failed.
     // Reconcile using observations only. Never repeat a motor command.
-    for (let attempt = 0; attempt < 3 && id === request.current; attempt++) {
+    for (let attempt = 0; attempt < 3 && id === request.current.generation; attempt++) {
       await refresh().catch(() => {});
       await new Promise(resolve => setTimeout(resolve, 450));
     }
-    if (id === request.current) {
+    if (id === request.current.generation) {
       setPending(false);
       setMessage(failure || "Start unconfirmed. Check robot.");
     }
@@ -99,7 +101,7 @@ export function StartActions({quietGap, stopStatus, robot, ip, fresh, commandsRe
       {pending ? <LoaderCircle className="studio-spin" size={15}/> : <Power size={15}/>}{!fresh && !quietGap && !pending ? "Paused" : running || (quietGap && enabled) ? "Started" : pending ? "Starting…" : "Start"}
     </button>
     <button type="button" className="robot-stop" aria-label="Stop robot"
-      onClick={() => {request.current++; setPending(false); setMessage(""); stop();}}>
+      onClick={() => {request.current.generation++; setPending(false); setMessage(""); stop();}}>
       <Square size={12} fill="currentColor"/>Stop
     </button>
   </footer>;

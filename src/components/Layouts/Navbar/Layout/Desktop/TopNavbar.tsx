@@ -2,7 +2,7 @@
 
 import Image from 'next/image';
 import Link from 'next/link';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useDesktopAppInstallProgress, useDesktopAppUpdateStatus } from '@/hooks/System/desktop-app-update.hook';
 import { useDesktopEnvironmentSettings } from '@/hooks/System/desktop-environment.hook';
 import { LinkButton } from '@/components/Elements/Link/LinkButton';
@@ -26,8 +26,6 @@ export const DesktopTopNavbar = () => {
     const { data: modelDownload } = useAiModelDownloadStatus();
     const { mutateAsync: cancelModelDownload, isPending: isCancellingModelDownload } = useCancelAiModelDownload();
     const pathname = usePathname();
-    const [isUpdateDismissed, setIsUpdateDismissed] = useState(false);
-    const [shouldHighlightUpdate, setShouldHighlightUpdate] = useState(false);
     const observedModelDownloadUpdateRef = useRef<number | null>(null);
 
     useEffect(() => {
@@ -61,74 +59,6 @@ export const DesktopTopNavbar = () => {
     const targetVersion = desktopAppUpdateStatus?.targetVersion ?? null;
     const isForceUpdate = desktopAppUpdateStatus?.force === true;
     const hasAppUpdate = Boolean(desktopAppUpdateStatus?.updateAvailable) && Boolean(targetVersion);
-
-    useEffect(() => {
-        if (!hasAppUpdate || !targetVersion) {
-            setIsUpdateDismissed(false);
-            setShouldHighlightUpdate(false);
-            return;
-        }
-
-        if (typeof window === 'undefined') {
-            setIsUpdateDismissed(false);
-            setShouldHighlightUpdate(true);
-            return;
-        }
-
-        const dismissedVersion = window.localStorage.getItem(DISMISSED_VERSION_KEY);
-        const seenVersion = window.localStorage.getItem(SEEN_VERSION_KEY);
-        const dismissed = !isForceUpdate && dismissedVersion === targetVersion;
-        const firstSeenForVersion = seenVersion !== targetVersion;
-
-        setIsUpdateDismissed(dismissed);
-        setShouldHighlightUpdate(firstSeenForVersion);
-
-        if (firstSeenForVersion) {
-            window.localStorage.setItem(SEEN_VERSION_KEY, targetVersion);
-        }
-    }, [hasAppUpdate, isForceUpdate, targetVersion]);
-
-    const appUpdateVisible = hasAppUpdate && (!isUpdateDismissed || isForceUpdate);
-
-    const appUpdateButtonClass = useMemo(() => {
-        if (shouldHighlightUpdate) {
-            return 'border-amber-300/90 bg-amber-400/20 text-amber-100 shadow-[0_0_24px_rgba(251,191,36,0.35)] animate-pulse';
-        }
-        return 'border-amber-400/70 bg-amber-500/10 text-amber-200';
-    }, [shouldHighlightUpdate]);
-
-    const hideUpdateChip = () => {
-        if (!targetVersion || isForceUpdate) {
-            return;
-        }
-        setIsUpdateDismissed(true);
-        if (typeof window !== 'undefined') {
-            window.localStorage.setItem(DISMISSED_VERSION_KEY, targetVersion);
-        }
-
-        toast.info(
-            <div className="flex items-center gap-3">
-                <span>Desktop update hidden for {targetVersion}.</span>
-                <button
-                    type="button"
-                    className="rounded border border-sky-300/80 px-2 py-0.5 text-xs font-semibold text-sky-200 transition hover:border-sky-200 hover:text-sky-100"
-                    onClick={() => {
-                        if (typeof window !== 'undefined') {
-                            window.localStorage.removeItem(DISMISSED_VERSION_KEY);
-                        }
-                        setIsUpdateDismissed(false);
-                    }}
-                >
-                    Undo
-                </button>
-            </div>,
-            {
-                ...toastInfoDefaults,
-                autoClose: 5500,
-                closeOnClick: false,
-            }
-        );
-    };
 
     const installUpdate = async () => {
         if (!targetVersion || appInstallProgress.running) {
@@ -207,37 +137,15 @@ export const DesktopTopNavbar = () => {
                             </LinkButton>
                         )}
 
-                        {appUpdateVisible && (
-                            <div
-                                className={`inline-flex items-center rounded-lg border ${appUpdateButtonClass} transition`}
-                                title={
-                                    targetVersion
-                                        ? `Desktop app update ${targetVersion} available${desktopAppUpdateStatus?.releaseNotes ? '. Click to review and install.' : '.'}`
-                                        : 'Desktop app update available'
-                                }
-                            >
-                                <button
-                                    type="button"
-                                    onClick={() => void installUpdate()}
-                                    disabled={appInstallProgress.running}
-                                    className="cursor-pointer px-4 py-2 text-sm font-semibold disabled:cursor-wait disabled:opacity-70"
-                                >
-                                    {appInstallProgress.running
-                                        ? `Installing… ${appInstallProgress.percent}%`
-                                        : `App Update${targetVersion ? ` ${targetVersion}` : ''}`}
-                                </button>
-                                {!isForceUpdate && (
-                                    <button
-                                        type="button"
-                                        onClick={hideUpdateChip}
-                                        className="cursor-pointer border-l border-amber-300/40 px-2 py-2 text-xs font-bold text-amber-200 transition hover:text-amber-50"
-                                        aria-label="Hide this app update version"
-                                        title="Hide this version"
-                                    >
-                                        X
-                                    </button>
-                                )}
-                            </div>
+                        {hasAppUpdate && targetVersion && (
+                            <DesktopUpdateChip
+                                key={targetVersion}
+                                targetVersion={targetVersion}
+                                isForceUpdate={isForceUpdate}
+                                hasReleaseNotes={Boolean(desktopAppUpdateStatus?.releaseNotes)}
+                                appInstallProgress={appInstallProgress}
+                                installUpdate={installUpdate}
+                            />
                         )}
 
                         {/* <LinkButton
@@ -256,3 +164,89 @@ export const DesktopTopNavbar = () => {
         </nav>
     );
 };
+
+function DesktopUpdateChip({ targetVersion, isForceUpdate, hasReleaseNotes, appInstallProgress, installUpdate }: {
+    targetVersion: string;
+    isForceUpdate: boolean;
+    hasReleaseNotes: boolean;
+    appInstallProgress: ReturnType<typeof useDesktopAppInstallProgress>;
+    installUpdate: () => Promise<void>;
+}) {
+    const [isUpdateDismissed, setIsUpdateDismissed] = useState(() =>
+        typeof window !== 'undefined' && window.localStorage.getItem(DISMISSED_VERSION_KEY) === targetVersion
+    );
+    const [shouldHighlightUpdate] = useState(() =>
+        typeof window !== 'undefined' && window.localStorage.getItem(SEEN_VERSION_KEY) !== targetVersion
+    );
+
+    useEffect(() => {
+        if (shouldHighlightUpdate) window.localStorage.setItem(SEEN_VERSION_KEY, targetVersion);
+    }, [shouldHighlightUpdate, targetVersion]);
+
+    if (isUpdateDismissed && !isForceUpdate) return null;
+    const appUpdateButtonClass = shouldHighlightUpdate
+        ? 'border-amber-300/90 bg-amber-400/20 text-amber-100 shadow-[0_0_24px_rgba(251,191,36,0.35)] animate-pulse'
+        : 'border-amber-400/70 bg-amber-500/10 text-amber-200';
+
+    const hideUpdateChip = () => {
+        if (isForceUpdate) {
+            return;
+        }
+        setIsUpdateDismissed(true);
+        if (typeof window !== 'undefined') {
+            window.localStorage.setItem(DISMISSED_VERSION_KEY, targetVersion);
+        }
+
+        toast.info(
+            <div className="flex items-center gap-3">
+                <span>Desktop update hidden for {targetVersion}.</span>
+                <button
+                    type="button"
+                    className="rounded border border-sky-300/80 px-2 py-0.5 text-xs font-semibold text-sky-200 transition hover:border-sky-200 hover:text-sky-100"
+                    onClick={() => {
+                        if (typeof window !== 'undefined') {
+                            window.localStorage.removeItem(DISMISSED_VERSION_KEY);
+                        }
+                        setIsUpdateDismissed(false);
+                    }}
+                >
+                    Undo
+                </button>
+            </div>,
+            {
+                ...toastInfoDefaults,
+                autoClose: 5500,
+                closeOnClick: false,
+            }
+        );
+    };
+
+    return (
+        <div
+            className={`inline-flex items-center rounded-lg border ${appUpdateButtonClass} transition`}
+            title={`Desktop app update ${targetVersion} available${hasReleaseNotes ? '. Click to review and install.' : '.'}`}
+        >
+            <button
+                type="button"
+                onClick={() => void installUpdate()}
+                disabled={appInstallProgress.running}
+                className="cursor-pointer px-4 py-2 text-sm font-semibold disabled:cursor-wait disabled:opacity-70"
+            >
+                {appInstallProgress.running
+                    ? `Installing… ${appInstallProgress.percent}%`
+                    : `App Update ${targetVersion}`}
+            </button>
+            {!isForceUpdate && (
+                <button
+                    type="button"
+                    onClick={hideUpdateChip}
+                    className="cursor-pointer border-l border-amber-300/40 px-2 py-2 text-xs font-bold text-amber-200 transition hover:text-amber-50"
+                    aria-label="Hide this app update version"
+                    title="Hide this version"
+                >
+                    X
+                </button>
+            )}
+        </div>
+    );
+}

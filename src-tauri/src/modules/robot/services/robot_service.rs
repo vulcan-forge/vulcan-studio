@@ -19,14 +19,6 @@ impl RobotService {
             .await
     }
 
-    pub async fn get_robot_by_type(&self, robot_type: String) -> Result<Option<Robot>, DbErr> {
-        RobotEntity::find()
-            .filter(RobotColumn::RobotType.eq(robot_type))
-            .filter(RobotColumn::DeletedAt.is_null())
-            .one(&self.connection)
-            .await
-    }
-
     pub async fn get_all_robots(&self) -> Result<Vec<Robot>, DbErr> {
         RobotEntity::find()
             .filter(RobotColumn::DeletedAt.is_null())

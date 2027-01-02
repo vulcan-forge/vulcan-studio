@@ -121,8 +121,10 @@ export function useDriveKeyboard(panel: React.RefObject<HTMLElement | null>, ena
 // Presentation only. Motion, Start and agent tools always use live readiness.
 export function useLinkGrace(id:string|null, healthy:boolean) {
   const [recent,setRecent]=useState<string|null>(null);
+  const active = healthy ? id : recent === id ? recent : null;
+  if (active !== recent) setRecent(active);
   useEffect(()=>{
-    if (!id || healthy) {setRecent(id);return;}
+    if (!id || healthy) return;
     const timer=setTimeout(()=>setRecent(null),2500);
     return ()=>clearTimeout(timer);
   },[id,healthy]);

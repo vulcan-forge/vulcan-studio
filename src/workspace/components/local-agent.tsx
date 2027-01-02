@@ -18,12 +18,16 @@ export function LocalAgent({ disabled, connect }: {
   const [model, select] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
-  useEffect(() => {
-    let live = true;
+  function reload(nextPort: number) {
+    setPort(nextPort);
+    refresh(v => v + 1);
     setBusy(true);
     setError("");
     setModels([]);
     select("");
+  }
+  useEffect(() => {
+    let live = true;
     void workspaceFetch("/api/ai/localmodels", {
       method: "POST", headers: {"Content-Type":"application/json"},
       body: JSON.stringify({port}), signal: AbortSignal.timeout(10000),
@@ -43,7 +47,7 @@ export function LocalAgent({ disabled, connect }: {
     <div className="local-agent">
       <label>Server on this computer
         <select value={port} disabled={disabled} onChange={e => {
-          select(""); setBusy(true); setPort(Number(e.target.value));
+          reload(Number(e.target.value));
         }}>
           {servers.map(([value, label]) =>
             <option key={value} value={value}>{label} · {value}</option>)}
@@ -58,7 +62,7 @@ export function LocalAgent({ disabled, connect }: {
           </select>
         </label>}
       <div>
-        <button disabled={disabled || busy} onClick={() => refresh(v => v + 1)}>Refresh</button>
+        <button disabled={disabled || busy} onClick={() => reload(port)}>Refresh</button>
         <button className="agent-connect" disabled={disabled || busy || !model}
           onClick={() => connect({port, model})}>{disabled ? "Connecting…" : "Connect model"}</button>
       </div>

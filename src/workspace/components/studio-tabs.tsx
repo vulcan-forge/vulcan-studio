@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, PanelsTopLeft, X } from "lucide-react";
 import type {FollowMode} from "./follow-person";
 import type {ArmHandler,SpeedControl} from "./studio-commands";
@@ -50,7 +50,7 @@ export function useStudioTabs(robot:string|null, view:string, change:(view:strin
   const armControl:ArmControl = useRef(null);
   const [proposal,propose]=useState<{robot:string;plan:ArmPlan}>();
   const [zoom,setZoom]=useState<{robot:string;range:number}>();
-  current.current = robot;
+  useLayoutEffect(() => { current.current = robot; }, [robot]);
   const [tabs,setTabs] = useState<{robot:string; key:string; layout:Layout}[]>([]);
   const owned = tabs.filter(t=>t.robot===robot);
   const active = owned.find(t=>t.key===view);

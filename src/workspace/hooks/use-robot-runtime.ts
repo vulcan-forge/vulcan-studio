@@ -1,12 +1,21 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { robotTool, type RobotSnapshot } from "../lib/robot-runtime";
 export function useRobotRuntime(robotId: string | null, liveView: boolean, statusOpen=false) {
   const [snapshot, setSnapshot] = useState<RobotSnapshot | null>(null);
   const [error, setError] = useState("");
   const [pending, setPending] = useState<string | null>(null);
   const [unavailable, setUnavailable] = useState(false);
-  const current = useRef(robotId); current.current = robotId;
+  // Reset selection-specific state before committing a different robot's panel.
+  const [selection, setSelection] = useState(robotId);
+  if (selection !== robotId) {
+    setSelection(robotId);
+    setSnapshot(null);
+    setError("");
+    setPending(null);
+    setUnavailable(false);
+  }
+  const current = useRef(robotId);
   const issued = useRef(0);
   const lost = useRef(false);
   const recover = useRef<(() => void) | null>(null);
@@ -74,11 +83,11 @@ export function useRobotRuntime(robotId: string | null, liveView: boolean, statu
         setError(old=>old.startsWith("Stop could not be fully confirmed.") ? "" : old);
     }
   }, [robotId]);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    current.current = robotId;
     lastGood.current=-Infinity;
     lost.current=false;
     lastFullEpoch.current=undefined;
-    setSnapshot(null); setError(""); setPending(null); setUnavailable(false);
   }, [robotId]);
   useEffect(() => {
     if (!robotId) return;

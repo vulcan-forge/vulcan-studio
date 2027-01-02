@@ -1,5 +1,5 @@
 "use client";
-import {useEffect,useMemo,useRef,useState} from "react";
+import {useEffect,useMemo,useRef,useState,useSyncExternalStore} from "react";
 import {SidebarSection} from "./sidebar-section";
 import {MessageSquare,MessagesSquare,ChevronLeft,History,Search,Trash2,X} from "lucide-react";
 import type {useRobotWorkspace} from "../hooks/use-robot-workspace";
@@ -58,9 +58,15 @@ function readArchive(key:string):Entry[]{
   }catch{return [];}
 }
 
+// Local archives are unavailable during static rendering. Hydrate with
+// the same empty snapshot before showing the browser's saved messages.
+const subscribeToClient = () => () => {};
+const emptyArchive: Entry[] = [];
 export function ChatHistory({w,owner,busy}:{w:Workspace;owner:string;busy:boolean}){
   const key=owner?"studio.chats.v1."+owner:"";
-  const [entries,setEntries]=useState<Entry[]>([]);
+  const client = useSyncExternalStore(subscribeToClient, () => true, () => false);
+  const [archive,setEntries]=useState<Entry[]>(()=>key?readArchive(key):[]);
+  const entries = client ? archive : emptyArchive;
   const [issue,setIssue]=useState(false);
   const [query,setQuery]=useState("");
   const [current,setCurrent]=useState("");
@@ -78,7 +84,6 @@ export function ChatHistory({w,owner,busy}:{w:Workspace;owner:string;busy:boolea
   }
   useEffect(()=>{
     if(!key)return;
-    setEntries(readArchive(key));
     const sync=(e:StorageEvent)=>{if(e.key===key || !e.key)setEntries(readArchive(key));};
     window.addEventListener("storage",sync);
     return ()=>window.removeEventListener("storage",sync);

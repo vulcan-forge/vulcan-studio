@@ -325,6 +325,19 @@ export function RobotDetails({w,onLLMs,onMCP}:{w:Workspace;onLLMs:()=>void;onMCP
   if (!w.selected || !w.connected.includes(w.selected)) return w.rightOpen ? <RobotRequired onClose={()=>w.setRightOpen(false)} onDiscover={()=>{w.setFromRobots(true);w.setRightOpen(false);w.setDiscover(true);}} onLLMs={()=>{w.setRightOpen(false);onLLMs();}} onMCP={()=>{w.setRightOpen(false);onMCP();}}/> : null;
   return <ConnectedRobotDetails w={w}/>;
 }
+function usePanelKeyboard(panel: React.RefObject<HTMLElement | null>, manual: boolean,
+  hold: ReturnType<typeof useManualDrive>["hold"], releaseManual: ReturnType<typeof useManualDrive>["releaseManual"],
+  liftReady: boolean, baseReady: boolean) {
+  const keyboardDrive = useCallback((key: string, pressed: boolean, event?: Event) => {
+    if (!pressed) { releaseManual(event); return; }
+    const directions: Record<string,string> = {
+      w:"forward", s:"backward", a:"left", d:"right", z:"turn_left", x:"turn_right", q:"up", e:"down"
+    };
+    const direction = directions[key];
+    if (direction && (key==="q" || key==="e" ? liftReady : baseReady)) hold(direction, event);
+  }, [hold, releaseManual, liftReady, baseReady]);
+  useDriveKeyboard(panel, manual, keyboardDrive);
+}
 function ConnectedRobotDetails({ w }: { w: Workspace }) {
   const panel = useRef<HTMLElement>(null);
   const {robotView:section,setRobotView:setSection,camera:feed,setCamera:setFeed}=w; const [photo,setPhoto]=useState(0);
@@ -356,7 +369,7 @@ function ConnectedRobotDetails({ w }: { w: Workspace }) {
   const [gesturesMode, chooseGestures] = useState(false);
   const localOperator = section==="teleoperator" && !gesturesMode;
   const showPad = section==="drive" || localOperator;
-  useEffect(()=>{ if(section!=="teleoperator" || !rightOpen) chooseGestures(false); },[section,rightOpen]);
+  if (gesturesMode && (section !== "teleoperator" || !rightOpen)) chooseGestures(false);
   const [level, setLevel] = useState(1);
   const speed = driveLevels[level] ?? driveLevels[0];
   const fresh = runtime.fresh && runtime.snapshot?.robotId === w.selected;
@@ -368,8 +381,12 @@ function ConnectedRobotDetails({ w }: { w: Workspace }) {
     (!runtime.snapshot?.activeOperation || runtime.snapshot.activeOperation === "camera_teleop");
   const available = ready && !runtime.pending;
   const profiled=!!access.profile;
-  useEffect(()=>{if(profiled)setArmed(false)},[profiled,connection?.linkEpoch,w.selected]);
-  useEffect(()=>{if(profiled && !ready)setArmed(false)},[profiled,ready]);
+  // A profile requires explicit arming for each healthy link. Drop the previous
+  // lock before the new link can attach keyboard or pointer handlers.
+  const armSession = profiled ? JSON.stringify([w.selected, connection?.linkEpoch]) : null;
+  const [previousSession, setPreviousSession] = useState(armSession);
+  if (previousSession !== armSession) setPreviousSession(armSession);
+  if (armed && profiled && (!ready || previousSession !== armSession)) setArmed(false);
   useDriveDefault(w.selected, rightOpen && showPad && !access.profile,
     fresh ? connection?.hostControl?.actions_enabled : undefined, ready, setArmed);
   const manual = available && !access.invalid && armed && rightOpen && showPad;
@@ -403,16 +420,8 @@ function ConnectedRobotDetails({ w }: { w: Workspace }) {
     : !access.parts.includes("base") ? "Use the available controls below"
     : !baseReady ? "Wheel controls unavailable"
     : shortcuts;
-  const hold=drive.hold, release=drive.release, releaseManual=drive.releaseManual;
-  const keyboardDrive = useCallback((key: string, pressed: boolean, event?: Event) => {
-    if (!pressed) { releaseManual(event); return; }
-    const directions: Record<string,string> = {
-      w:"forward", s:"backward", a:"left", d:"right", z:"turn_left", x:"turn_right", q:"up", e:"down"
-    };
-    const direction = directions[key];
-    if (direction && (key==="q" || key==="e" ? liftReady : baseReady)) hold(direction, event);
-  }, [hold, releaseManual, liftReady, baseReady]);
-  useDriveKeyboard(panel, manual, keyboardDrive);
+  const {hold, release, releaseManual} = drive;
+  usePanelKeyboard(panel, manual, hold, releaseManual, liftReady, baseReady);
   const press = (direction: string) => ({
     onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => { e.preventDefault(); e.currentTarget.focus({preventScroll:true}); e.currentTarget.setPointerCapture(e.pointerId); drive.hold(direction, e); },
     onPointerUp: drive.release, onPointerCancel: drive.release, onLostPointerCapture: drive.release, onBlur: drive.releaseManual,

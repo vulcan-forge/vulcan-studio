@@ -105,15 +105,26 @@ export function ArmPanel(props:Props) {
   const at=(side:Side,joint:string)=>current.current.positions?.[side+"_"+joint+".pos"];
   // Re-reading a cached native snapshot does not advance the encoder clock.
   const feedbackId=()=>current.current.sequence ?? current.current.positions;
+  const lifecycle=useRef<AbortController|undefined>(undefined);
+  function beginMotion(job:Motion) {
+    const controller=new AbortController();
+    lifecycle.current=controller;
+    motion.current=job;
+    setRunning(job);
+    controller.signal.addEventListener("abort",()=>{
+      if (job.source) message(old=>/^(Voice|Chat) ·/.test(old)?"Arm movement stopped":old);
+      else if (job.reset) message(old=>old.startsWith("Resetting ")?"Reset stopped":old);
+      markStep(performance.now());
+      setRunning(undefined);
+    },{once:true});
+  }
   function cancel() {
     clearTimeout(press.current); press.current=undefined;
-    if (motion.current?.source) message(old=>/^(Voice|Chat) ·/.test(old)?"Arm movement stopped":old);
-    else if (motion.current?.reset) message(old=>old.startsWith("Resetting ")?"Reset stopped":old);
-    if (motion.current) markStep(performance.now());
+    lifecycle.current?.abort();
+    lifecycle.current=undefined;
     motion.current=undefined;
     if (sending.current) sending.current.abort();
     sending.current=undefined;
-    setRunning(undefined);
   }
   useEffect(()=>{
     const halt=()=>{suppress.current=true;cancel();};
@@ -127,12 +138,13 @@ export function ArmPanel(props:Props) {
     window.addEventListener("keydown",key,true);
     document.addEventListener("visibilitychange",blur);
     return ()=>{
-      clearTimeout(press.current); motion.current=undefined; if (sending.current) sending.current.abort();
+      clearTimeout(press.current); lifecycle.current=undefined; motion.current=undefined; if (sending.current) sending.current.abort();
       window.removeEventListener("blur",blur);
       window.removeEventListener("keydown",key,true);
       document.removeEventListener("visibilitychange",blur);
     };
   },[]);
+  // Stop the current command immediately on a fault or lost readiness.
   useEffect(()=>{
     preview.current=null;
     if (motion.current || press.current) suppress.current=true;
@@ -174,22 +186,31 @@ export function ArmPanel(props:Props) {
       cancel();
     }
   },[enabled,available,running,canReset]);
+  // Resolve relative targets once against the observation that introduced the plan.
+  const [draft,setDraft]=useState<{plan:ArmPlan;target?:number}>();
+  if (plan!==draft?.plan) {
+    if (!plan) setDraft(undefined);
+    else {
+      const {side,joint}=plan;
+      const position=positions?.[side+"_"+joint+".pos"];
+      const target=plan.target ?? (position!=null && plan.delta!=null ? Math.round((position+plan.delta)*100)/100 : undefined);
+      setDraft({plan,target});
+      if (plan.step!==undefined) setSize(String(plan.step));
+      choose({...chosen,[side]:joint});
+      fill({...targets,[side]:target==null?"":String(target)});
+    }
+  }
   useEffect(()=>{
-    if (!plan) return;
+    if (!draft) return;
     cancel();
-    if (plan.step!==undefined) setSize(String(plan.step));
-    const {side,joint}=plan;
-    const position=at(side,joint);
-    const target=plan.target ?? (position!=null && plan.delta!=null ? Math.round((position+plan.delta)*100)/100 : undefined);
-    preview.current=target!=null && current.current.enabled && current.current.available(side)
+    const {plan,target}=draft;
+    preview.current=target!=null && current.current.enabled && current.current.available(plan.side)
       ? {plan,target,at:performance.now()} : null;
-    choose(prev=>({...prev,[side]:joint}));
-    fill(prev=>({...prev,[side]:target==null?"":String(target)}));
     if (details.current) {
       details.current.open=true;
       details.current.scrollIntoView({block:"nearest"});
     }
-  },[plan]);
+  },[draft]);
   async function send(side:Side,joint:string,target:number,jogDirection?:number) {
     const controlled=!!motion.current?.source;
     const delta=target-(at(side,joint)??NaN);
@@ -237,7 +258,7 @@ export function ArmPanel(props:Props) {
     if (current.current.absolute===false) {message("Restart Desktop to enable joint targets");return;}
     cancel(); preview.current=null; message("");
     const {side,joint,direction}=job;
-    motion.current=job;setRunning(job);
+    beginMotion(job);
     const start=performance.now(), epoch=current.current.fault;
     const valid=()=>motion.current===job && current.current.fault===epoch &&
       current.current.enabled && current.current.available(side) && !document.hidden && !!details.current?.open;
@@ -434,7 +455,7 @@ export function ArmPanel(props:Props) {
       current.current.enabled && current.current.streaming && current.current.absolute &&
       (background || (document.hasFocus() && !document.hidden)) && details.current?.open && !current.current.driveBusy?.() &&
       !document.querySelector('dialog[open],[aria-modal="true"],.tools-menu') && sidesNeeded.every(current.current.available);
-    preview.current=null;motion.current=job;setRunning(job);message(describeArm(request));
+    preview.current=null;beginMotion(job);message(describeArm(request));
     signal.addEventListener("abort",stop,{once:true});
     try{
       const readings=await returnToPose(pose,rate,()=>active()?current.current:undefined,
@@ -463,7 +484,7 @@ export function ArmPanel(props:Props) {
     const job:Motion={side:"left",joint:"",step:0,direction:0,reset:true};
     const epoch=current.current.fault;
     const pose={...props.pose};
-    preview.current=null;motion.current=job;setRunning(job);message("Resetting arms…");
+    preview.current=null;beginMotion(job);message("Resetting arms…");
     const active=()=>motion.current===job && current.current.fault===epoch && !document.hidden
       && details.current?.open && current.current.enabled && sides.every(current.current.available);
     try {

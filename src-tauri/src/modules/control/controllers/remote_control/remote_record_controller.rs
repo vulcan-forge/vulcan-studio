@@ -1,5 +1,7 @@
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct RemoteRecordConfig {
     pub robot_id: String,
@@ -21,6 +23,7 @@ pub struct RemoteRecordConfig {
     pub display_data: bool,
 }
 
+#[cfg(test)]
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct VrRecordSettings {
     pub repo_id: String,
@@ -31,6 +34,7 @@ pub struct VrRecordSettings {
     pub single_task: String,
 }
 
+#[cfg(test)]
 impl VrRecordSettings {
     pub fn validate(&self) -> Result<(), String> {
         if self.repo_id.trim().is_empty() || self.single_task.trim().is_empty() {

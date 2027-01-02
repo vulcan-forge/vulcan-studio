@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { openPath } from '@tauri-apps/plugin-opener';
 import Link from 'next/link';
@@ -17,27 +17,32 @@ export default function DesktopSettingsLogsPage() {
     const [error, setError] = useState<string>('');
     const [allLogs, setAllLogs] = useState<string[]>([]);
     const [allLogError, setAllLogError] = useState<string>('');
-    const [isLoadingLogs, setIsLoadingLogs] = useState<boolean>(false);
+    const [isLoadingLogs, setIsLoadingLogs] = useState(true);
     const [isClearingLogs, setIsClearingLogs] = useState<boolean>(false);
 
-    const loadAllLogs = useCallback(async () => {
-        if (!isTauri()) {
-            setAllLogError('Logs are only available in the desktop app.');
-            return;
-        }
-
+    const [refresh, setRefresh] = useState(0);
+    const refreshLogs = () => {
         setIsLoadingLogs(true);
         setAllLogError('');
+        setRefresh(value => value + 1);
+    };
 
-        try {
-            const logs = (await invoke('get_log_tail_all', { max_lines: 400, max_lines_per_file: 200 })) as string[];
-            setAllLogs(logs);
-        } catch (err) {
-            setAllLogError(`Failed to load logs: ${getErrorMessage(err)}`);
-        } finally {
-            setIsLoadingLogs(false);
-        }
-    }, []);
+    useEffect(() => {
+        let active = true;
+        const request = isTauri()
+            ? invoke<string[]>('get_log_tail_all', { max_lines: 400, max_lines_per_file: 200 })
+            : Promise.resolve(null);
+        void request.then(logs => {
+            if (!active) return;
+            if (logs) setAllLogs(logs);
+            else setAllLogError('Logs are only available in the desktop app.');
+        }).catch(err => {
+            if (active) setAllLogError(`Failed to load logs: ${getErrorMessage(err)}`);
+        }).finally(() => {
+            if (active) setIsLoadingLogs(false);
+        });
+        return () => { active = false; };
+    }, [refresh]);
 
     useEffect(() => {
         const loadPath = async () => {
@@ -55,8 +60,7 @@ export default function DesktopSettingsLogsPage() {
         };
 
         void loadPath();
-        void loadAllLogs();
-    }, [loadAllLogs]);
+    }, []);
 
     const handleOpenLogs = async () => {
         if (!isTauri()) {
@@ -151,7 +155,7 @@ export default function DesktopSettingsLogsPage() {
                         <div className="flex flex-wrap gap-2">
                             <button
                                 type="button"
-                                onClick={loadAllLogs}
+                                onClick={refreshLogs}
                                 className="inline-flex cursor-pointer items-center justify-center rounded-lg border border-slate-600 px-4 py-2 text-sm font-semibold text-slate-100 transition hover:border-slate-300"
                             >
                                 {isLoadingLogs ? 'Loading...' : 'Refresh'}

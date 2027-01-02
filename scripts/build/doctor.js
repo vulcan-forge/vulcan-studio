@@ -4,7 +4,7 @@ const { spawnSync } = require('node:child_process');
 const packageInfo = require('../../package.json');
 let failed = false;
 for (const [tool, args] of [['node',['--version']],['bun',['--version']],['cargo',['--version']],['rustc',['--version']],['git',['--version']],...(process.argv.includes('--release') ? [['uv',['--version']]] : [])]) {
-    const result=spawnSync(tool,args,{encoding:'utf8',shell:process.platform==='win32'});
+    const result=spawnSync(tool,args,{encoding:'utf8'});
     if(result.error || result.status!==0){console.error(`[setup] Missing ${tool}. Install it and reopen the terminal.`);failed=true;continue;}
     const version=String(result.stdout).trim();
     console.log(`[setup] ${version}`);

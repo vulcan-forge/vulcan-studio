@@ -1,5 +1,6 @@
 pub mod directory;
 pub mod environment;
 pub mod log;
-pub mod process;
+#[cfg(all(test, unix))]
+mod process;
 pub mod setup;

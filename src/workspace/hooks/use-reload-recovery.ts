@@ -1,4 +1,4 @@
-import {useEffect, useRef} from "react";
+import {useEffect, useLayoutEffect, useRef} from "react";
 import type {useRobotWorkspace} from "./use-robot-workspace";
 import type {Robot} from "../lib/protocol";
 
@@ -10,7 +10,8 @@ function identity(robot:Robot) {
 // Only restore a just-reloaded tab. Never persist tokens, held inputs,
 // arm targets, motor power or commands. Go through normal discovery.
 export function useReloadRecovery(w:ReturnType<typeof useRobotWorkspace>) {
-  const latest=useRef(w); latest.current=w;
+  const latest=useRef(w);
+  useLayoutEffect(()=>{ latest.current=w; },[w]);
   const restore=useRef<{identity:string;at:number;drive:boolean;phase:"scan"|"connect"}|null>(null);
   useEffect(()=>{
     const remember=()=>{

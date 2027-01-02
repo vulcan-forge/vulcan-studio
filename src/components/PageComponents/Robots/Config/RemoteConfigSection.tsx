@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { FaChevronDown, FaChevronUp, FaRobot, FaSlidersH, FaWifi } from 'react-icons/fa';
 import { toast } from 'react-toastify';
@@ -17,13 +17,17 @@ type RemoteConfigSectionProps = {
 };
 
 export const RemoteConfigSection = ({ ownedRobot }: RemoteConfigSectionProps) => {
-    const nickname = ownedRobot?.nickname ?? '';
+    const nickname: string = ownedRobot?.nickname ?? '';
     const ownedRobotId = ownedRobot?.id ?? ownedRobot?.owned_robot?.id ?? '';
-    const { data: remoteConfig, isLoading: isLoadingConfig }: any = useGetRemoteConfig(nickname);
+    const { data: remoteConfig } = useGetRemoteConfig(nickname);
 
-    const [draftConfig, setDraftConfig] = useState<RemoteConfig | null>(null);
+    const [configEdit, setConfigEdit] = useState<{ nickname: string; source: RemoteConfig; value: RemoteConfig } | null>(null);
+    const draftConfig: RemoteConfig | null = configEdit?.nickname === nickname && configEdit.source === remoteConfig
+        ? configEdit.value
+        : remoteConfig ?? null;
     const [isSavingConfig, setIsSavingConfig] = useState(false);
-    const [nicknameDraft, setNicknameDraft] = useState(nickname);
+    const [nicknameEdit, setNicknameEdit] = useState<{ source: string; value: string } | null>(null);
+    const nicknameDraft = nicknameEdit?.source === nickname ? nicknameEdit.value : nickname;
     const [isSavingNickname, setIsSavingNickname] = useState(false);
     const [isIdentityOpen, setIsIdentityOpen] = useState(false);
     const [isConnectionOpen, setIsConnectionOpen] = useState(false);
@@ -34,18 +38,9 @@ export const RemoteConfigSection = ({ ownedRobot }: RemoteConfigSectionProps) =>
     const isOnline = Boolean(discoveredHost);
     const hostRunning = discoveredHost?.hostRunning ?? false;
 
-    useEffect(() => {
-        if (!remoteConfig || isLoadingConfig) return;
-        setDraftConfig(remoteConfig);
-    }, [remoteConfig, isLoadingConfig]);
-
-    useEffect(() => {
-        setNicknameDraft(nickname);
-    }, [nickname]);
-
     const updateDraft = (key: keyof RemoteConfig, value: string | number | boolean) => {
         if (!draftConfig) return;
-        setDraftConfig({ ...draftConfig, [key]: value });
+        setConfigEdit({ nickname, source: remoteConfig, value: { ...draftConfig, [key]: value } });
     };
 
     const saveConfig = async (successMessage: string) => {
@@ -124,7 +119,7 @@ export const RemoteConfigSection = ({ ownedRobot }: RemoteConfigSectionProps) =>
                         Robot name
                         <input
                             value={nicknameDraft}
-                            onChange={(event) => setNicknameDraft(event.target.value)}
+                            onChange={(event) => setNicknameEdit({ source: nickname, value: event.target.value })}
                             disabled={isSavingNickname}
                             className="rounded-lg border border-slate-600/80 bg-slate-900 px-3 py-2 text-sm text-slate-100 shadow-[inset_0_0_0_1px_rgba(148,163,184,0.06)] focus:border-slate-500 focus:ring-2 focus:ring-slate-500/30 focus:outline-none"
                         />

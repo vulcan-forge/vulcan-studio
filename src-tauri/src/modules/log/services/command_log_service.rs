@@ -2,8 +2,6 @@ use crate::modules::log::models::command_log::{
     ActiveModel as CommandLogActiveModel, CommandLog, CommandLogColumn, Entity as CommandLogEntity,
 };
 use crate::modules::robot::models::robot::{Entity as RobotEntity, Robot};
-use crate::modules::robot::services::owned_robot_service::OwnedRobotService;
-use crate::modules::robot::services::robot_service::RobotService;
 use crate::utils::pagination::{PaginatedResponse, PaginationParameters};
 use chrono::{DateTime, Utc};
 use sea_orm::*;
@@ -158,79 +156,5 @@ impl CommandLogService {
             has_next,
             has_previous,
         })
-    }
-
-    //-------------------------------------------------------------------------//
-    // Add Command Utility Functions
-    //-------------------------------------------------------------------------//
-    pub async fn add_robot_command_log(
-        &self,
-        command_log: &str,
-        robot_type: Option<String>,
-        nickname: Option<String>,
-    ) -> Result<CommandLog, DbErr> {
-        let robot_id = if let Some(robot_type) = robot_type {
-            let robot_service = RobotService::new(self.connection.clone());
-            let robot = robot_service.get_robot_by_type(robot_type).await?;
-            robot.map(|r| r.id)
-        } else {
-            None
-        };
-
-        let owned_robot_id = if let Some(nickname) = nickname {
-            let owned_robot_service = OwnedRobotService::new(self.connection.clone());
-            let owned_robot = owned_robot_service
-                .get_owned_robot_by_nickname(nickname)
-                .await?;
-            owned_robot.map(|r| r.owned_robot.id)
-        } else {
-            None
-        };
-
-        let mut command_log = CommandLogActiveModel::new()
-            .with_command(command_log.to_string())
-            .with_status("running".to_string());
-
-        // Add robot ID if it exists
-        if let Some(robot_id) = robot_id {
-            command_log = command_log.with_robot_id(robot_id);
-        }
-
-        if let Some(owned_robot_id) = owned_robot_id {
-            command_log = command_log.with_owned_robot_id(owned_robot_id);
-        }
-
-        let added_command_log = self.add_command_log(command_log).await?;
-        Ok(added_command_log)
-    }
-
-    pub async fn update_robot_command_log(
-        &self,
-        id: String,
-        status: String,
-        exit_code: Option<i32>,
-        error_message: Option<String>,
-    ) -> Result<CommandLog, DbErr> {
-        let existing_command_log = CommandLogEntity::find_by_id(id)
-            .one(&self.connection)
-            .await?;
-
-        let existing_command_log = existing_command_log
-            .ok_or(DbErr::RecordNotFound("Command log not found".to_string()))?;
-
-        // Clone the started_at before moving the existing_command_log
-        let started_at = existing_command_log.started_at;
-        let mut command_log_active = existing_command_log.into_active_model();
-
-        command_log_active.status = Set(status);
-        command_log_active.exit_code = Set(exit_code);
-        command_log_active.error_message = Set(error_message);
-        command_log_active.completed_at = Set(Some(Utc::now()));
-        command_log_active.execution_time_ms =
-            Set(Some((Utc::now() - started_at).num_milliseconds()));
-        command_log_active.updated_at = Set(Some(Utc::now()));
-
-        let updated_command_log = command_log_active.update(&self.connection).await?;
-        Ok(updated_command_log)
     }
 }
