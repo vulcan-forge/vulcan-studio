@@ -161,7 +161,7 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          WINDOWS_AUTHENTICODE: 'false'
+          WINDOWS_AUTHENTICODE: ${{ matrix.platform == 'windows' && needs.prepare.outputs.channel == 'stable' && 'true' || 'false' }}
           NO_STRIP: 'true'
         run: |
           bun run "build:$BUILD_PLATFORM" --check

@@ -68,6 +68,30 @@ class PublicationTests(unittest.TestCase):
     def publish(self, latest=False, version='1.2.3', folder=None):
         return publisher.publish(self.store, folder or self.release, 'v' + version, latest, self.verify)
 
+    def test_candidate_only_advances_the_candidate_index(self):
+        prefix = publisher.STORAGE['prefix']
+        self.publish(True)
+        stable = self.store.objects.copy()
+        for number in (17, 17, 9):
+            v = f'1.2.4-rc.{number}'
+            publisher.publish_candidate(self.store, bundle(self.root / v, v), 'v' + v, self.verify)
+        for name, data in stable.items():
+            self.assertEqual(self.store.objects[name], data)
+        index = json.loads(self.store.objects[prefix + 'rc/downloads.json'])
+        self.assertEqual(index['version'], '1.2.4-rc.17')
+        for entry in index['downloads'].values():
+            self.assertEqual(entry['latestUrl'], entry['url'])
+            self.assertIn('/v1.2.4-rc.17/', entry['url'])
+
+    def test_candidate_rejects_stable_and_incomplete_uploads(self):
+        with self.assertRaises(ValueError):
+            publisher.publish_candidate(self.store, self.release, 'v1.2.3', self.verify)
+        self.assertEqual(self.store.writes, [])
+        self.store.fail = 'darwin'
+        with self.assertRaises(OSError):
+            publisher.publish_candidate(self.store, bundle(self.root / 'candidate', '1.2.4-rc.1'), 'v1.2.4-rc.1', self.verify)
+        self.assertNotIn(publisher.STORAGE['prefix'] + 'rc/downloads.json', self.store.objects)
+
     def test_stage_never_promotes_and_promotion_is_last(self):
         self.publish()
         prefix = publisher.STORAGE['prefix']

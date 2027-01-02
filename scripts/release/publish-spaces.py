@@ -191,14 +191,44 @@ def publish(client, bundle, tag, latest=False, verify=verify_signature):
             'downloads_url': STORAGE['base_url'] + 'downloads.json' if latest else None}
 
 
+def candidate_version(value):
+    base, _, number = value.partition('-rc.')
+    if not re.fullmatch(r'0|[1-9]\d*', number):
+        raise ValueError('Expected a numbered release candidate')
+    return (*version(base), int(number))
+
+
+def publish_candidate(client, bundle, tag, verify=verify_signature):
+    candidate = candidate_version(tag.removeprefix('v'))
+    result = publish(client, bundle, tag, verify=verify)
+    key = STORAGE['prefix'] + 'rc/downloads.json'
+    previous = object_bytes(client, key)
+    if previous and candidate_version(json.loads(previous)['version']) > candidate:
+        return {**result, 'candidate_status': 'newer_exists'}
+    # Keep every candidate link pinned to the verified immutable bytes.
+    document = json.loads((bundle / 'downloads.json').read_bytes())
+    for entry in document['downloads'].values():
+        entry['latestUrl'] = entry['url']
+    body = (json.dumps(document, indent=2) + '\n').encode()
+    if previous != body:
+        put(client, key, body, False)
+    if object_bytes(client, key) != body:
+        raise ValueError('Candidate download metadata verification failed')
+    return {**result, 'candidate_status': 'published', 'candidate_url': STORAGE['base_url'] + 'rc/downloads.json'}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bundle', type=Path, required=True)
     parser.add_argument('--tag', required=True)
-    parser.add_argument('--latest', action='store_true')
+    channel = parser.add_mutually_exclusive_group()
+    channel.add_argument('--latest', action='store_true')
+    channel.add_argument('--candidate', action='store_true')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--result-json', type=Path)
     args = parser.parse_args()
+    if args.candidate:
+        candidate_version(args.tag.removeprefix('v'))
     if args.dry_run:
         manifest = verify_bundle(args.bundle, args.tag)
         if args.latest:
@@ -211,7 +241,10 @@ def main():
         client = boto3.client('s3', endpoint_url=f"https://{STORAGE['region']}.digitaloceanspaces.com",
                               region_name=STORAGE['region'], aws_access_key_id=os.environ['SPACES_ACCESS_KEY_ID'],
                               aws_secret_access_key=os.environ['SPACES_SECRET_ACCESS_KEY'])
-        result = publish(client, args.bundle, args.tag, args.latest)
+        if args.candidate:
+            result = publish_candidate(client, args.bundle, args.tag)
+        else:
+            result = publish(client, args.bundle, args.tag, args.latest)
     if args.result_json:
         args.result_json.write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result, indent=2))
