@@ -85,3 +85,17 @@ test('Linux collection retains independent signed Debian and AppImage updates', 
     const report=JSON.parse(fs.readFileSync(join(directory,'release.json')));
     expect(report.updater).toEndWith('.AppImage');expect(report.linuxDeb.updater).toEndWith('.deb');
 }));
+
+test('Apple credentials are scoped to the protected macOS release environment', () => {
+    const workflow = fs.readFileSync(join(__dirname, '../../.github/workflows/desktop-release.yml'), 'utf8');
+    const [prepare, builds] = workflow.split('\n  native:');
+    const [native, publish] = builds.split('\n  publish:');
+    expect(prepare + publish).not.toContain('secrets.APPLE_');
+    expect(native).toContain("matrix.platform == 'macos' && 'macos-signing' || 'desktop-build'");
+    expect(native).not.toContain('secrets.APPLE_PASSWORD');
+    const [setup, build] = native.split('- name: Native signed build');
+    expect(setup).toContain('secrets.APPLE_API_PRIVATE_KEY');
+    expect(setup).toContain('security find-identity');
+    expect(build).not.toContain('secrets.APPLE_API_PRIVATE_KEY');
+    expect(build).toContain('rm -f "$RUNNER_TEMP/signing.p12" "$RUNNER_TEMP/notary.p8"');
+});
