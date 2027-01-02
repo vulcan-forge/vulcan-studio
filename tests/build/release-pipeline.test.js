@@ -115,3 +115,17 @@ test('Mac updater names distinguish architectures without modifying signed bytes
         expect(fs.readFileSync(join(directory, report.updater + '.sig'), 'utf8')).toBe('signature-' + arch);
     }
 }));
+
+test('stamp Windows Cargo manifests without changing CRLF or dependency versions', () => fixture(root => {
+    fs.mkdirSync(join(root, 'src-tauri'));
+    for (const file of ['package.json', 'src-tauri/tauri.conf.json']) fs.writeFileSync(join(root, file), '{}');
+    const manifests = {
+        'Cargo.toml': '[package]\r\nname = "VulcanStudio"\r\nversion = "0.1.4"\r\n',
+        'Cargo.lock': '[[package]]\r\nname = "other"\r\nversion = "1.2.3"\r\n[[package]]\r\nname = "VulcanStudio"\r\nversion = "0.1.4"\r\n',
+    };
+    for (const [name, contents] of Object.entries(manifests)) fs.writeFileSync(join(root, 'src-tauri', name), contents);
+    stamp('v0.1.5-rc.17', root);
+    for (const [name, contents] of Object.entries(manifests)) {
+        expect(fs.readFileSync(join(root, 'src-tauri', name), 'utf8')).toBe(contents.replace('0.1.4', '0.1.5-rc.17'));
+    }
+}));

@@ -9,7 +9,7 @@ function stamp(tag, root = process.cwd()) {
     }
     for (const name of ['src-tauri/Cargo.toml', 'src-tauri/Cargo.lock']) {
         const file = path.join(root, name), text = fs.readFileSync(file, 'utf8');
-        const pattern = name.endsWith('.toml') ? /(^\[package\][\s\S]*?\nversion = ")[^"]+("\n)/ : /(\[\[package\]\]\nname = "VulcanStudio"\nversion = ")[^"]+("\n)/;
+        const pattern = name.endsWith('.toml') ? /(^\[package\][\s\S]*?\nversion = ")[^"]+("\r?\n)/ : /(\[\[package\]\]\r?\nname = "VulcanStudio"\r?\nversion = ")[^"]+("\r?\n)/;
         if (!pattern.test(text)) throw new Error(`Cannot find application version in ${name}`);
         fs.writeFileSync(file, text.replace(pattern, (_, a, b) => a + version + b));
     }
