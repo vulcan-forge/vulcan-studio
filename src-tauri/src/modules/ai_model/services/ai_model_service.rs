@@ -3,16 +3,13 @@ use crate::modules::ai_model::models::ai_model::{
 };
 use crate::services::directory::directory_service::DirectoryService;
 use crate::utils::pagination::{PaginatedResponse, PaginationParameters};
-use crate::utils::windows_process::configure_std_command;
+mod download;
 use chrono::Utc;
 use lazy_static::lazy_static;
 use sea_orm::*;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
@@ -78,7 +75,7 @@ impl Default for AiModelDownloadStatus {
 
 struct AiModelDownloadControl {
     cancel_requested: AtomicBool,
-    child: Mutex<Option<Child>>,
+    wake: tokio::sync::Notify,
 }
 
 lazy_static! {
@@ -134,7 +131,7 @@ impl AiModelService {
 
         let control = Arc::new(AiModelDownloadControl {
             cancel_requested: AtomicBool::new(false),
-            child: Mutex::new(None),
+            wake: tokio::sync::Notify::new(),
         });
         *AI_MODEL_DOWNLOAD_CONTROL
             .lock()
@@ -143,47 +140,32 @@ impl AiModelService {
     }
 
     pub fn cancel_model_download() -> Result<(), String> {
-        {
-            let mut status = AI_MODEL_DOWNLOAD_STATUS
-                .lock()
-                .map_err(|_| "Model download status is unavailable".to_string())?;
-            if !status.running {
-                return Err("There is no active model download to cancel.".to_string());
-            }
-            status.cancel_requested = true;
-            status.status = "cancelling".to_string();
-            status.message = Some("Cancelling model download".to_string());
-            status.updated_at_epoch_ms = Utc::now().timestamp_millis();
+        let mut status = AI_MODEL_DOWNLOAD_STATUS
+            .lock()
+            .map_err(|_| "Model download status is unavailable".to_string())?;
+        if !status.running {
+            return Err("There is no active model download to cancel.".to_string());
         }
-
         let control = AI_MODEL_DOWNLOAD_CONTROL
             .lock()
             .map_err(|_| "Model download control is unavailable".to_string())?
             .clone()
             .ok_or_else(|| "Model download control is unavailable".to_string())?;
-        control.cancel_requested.store(true, Ordering::SeqCst);
-        if let Ok(mut child) = control.child.lock() {
-            if let Some(process) = child.as_mut() {
-                if let Err(error) = process.kill() {
-                    let already_exited = process.try_wait().ok().flatten().is_some();
-                    if !already_exited {
-                        return Err(format!("Failed to cancel model download: {error}"));
-                    }
-                }
-            }
-        }
+        status.cancel_requested = true;
+        status.status = "cancelling".to_string();
+        status.message = Some("Cancelling model download".to_string());
+        status.updated_at_epoch_ms = Utc::now().timestamp_millis();
+        control.cancel_requested.store(true, Ordering::Release);
+        control.wake.notify_one();
         Ok(())
     }
 
     pub fn finish_model_download(app_handle: &AppHandle, result: &Result<(), String>) {
-        let cancelled = AI_MODEL_DOWNLOAD_CONTROL
-            .lock()
-            .ok()
-            .and_then(|control| control.clone())
-            .map(|control| control.cancel_requested.load(Ordering::SeqCst))
-            .unwrap_or(false);
-
         if let Ok(mut status) = AI_MODEL_DOWNLOAD_STATUS.lock() {
+            if let Ok(mut control) = AI_MODEL_DOWNLOAD_CONTROL.lock() {
+                *control = None;
+            }
+            let cancelled = status.cancel_requested;
             status.running = false;
             status.speed_bps = Some(0);
             status.updated_at_epoch_ms = Utc::now().timestamp_millis();
@@ -209,9 +191,6 @@ impl AiModelService {
                 }
             }
             let _ = app_handle.emit("ai-model-download-progress", status.clone());
-        }
-        if let Ok(mut control) = AI_MODEL_DOWNLOAD_CONTROL.lock() {
-            *control = None;
         }
     }
 
@@ -370,7 +349,7 @@ impl AiModelService {
         let total_pages = if page_size == 0 {
             0
         } else {
-            (total + page_size - 1) / page_size
+            total.div_ceil(page_size)
         };
 
         Ok(PaginatedResponse {
@@ -400,7 +379,7 @@ impl AiModelService {
             Some(name) if !name.trim().is_empty() => name.trim().to_string(),
             _ => repo_id
                 .split('/')
-                .last()
+                .next_back()
                 .map(|name| name.trim().to_string())
                 .filter(|name| !name.is_empty())
                 .ok_or_else(|| "Unable to derive model name from repo_id".to_string())?,
@@ -418,341 +397,35 @@ impl AiModelService {
         } else {
             DirectoryService::get_ai_model_repository_path(repo_id)?
         };
-        std::fs::create_dir_all(&model_path)
-            .map_err(|e| format!("Failed to create model directory: {}", e))?;
-
-        let uv = crate::services::setup::local_setup_service::LocalSetupService::resolve_uv_binary(&app_handle)?;
-        let downloader_script = r#"
-import json
-import threading
-import time
-from pathlib import Path
-import sys
-
-from huggingface_hub import HfApi, snapshot_download
-
-repo_id = sys.argv[1]
-local_dir = Path(sys.argv[2]).resolve()
-download_cache_root = local_dir / ".cache" / "huggingface" / "download"
-
-STALL_THRESHOLD_SECONDS = 30
-HEARTBEAT_SECONDS = 1.0
-
-
-def emit(payload):
-    print(json.dumps(payload), flush=True)
-
-
-def list_repo_files():
-    files = []
-    try:
-        api = HfApi()
-        for item in api.list_repo_tree(repo_id=repo_id, repo_type="model", recursive=True, expand=True):
-            path = getattr(item, "path", None)
-            size = getattr(item, "size", None)
-            if path and isinstance(size, int) and size >= 0:
-                files.append((path, size))
-    except Exception as error:
-        emit({"event": "metadata_error", "message": str(error)})
-    return files
-
-
-def get_file_size(path: Path):
-    try:
-        if path.exists():
-            return path.stat().st_size
-    except Exception:
-        pass
-    return 0
-
-
-def get_incomplete_size(relative_path: str):
-    parent = download_cache_root.joinpath(*relative_path.split("/")[:-1])
-    if not parent.exists():
-        return 0
-
-    best = 0
-    try:
-        for candidate in parent.glob("*.incomplete"):
-            size = get_file_size(candidate)
-            if size > best:
-                best = size
-    except Exception:
-        return best
-    return best
-
-
-repo_files = list_repo_files()
-total_bytes = int(sum(size for _, size in repo_files if size > 0))
-emit(
-    {
-        "event": "progress",
-        "status": "starting",
-        "progress": 0,
-        "downloaded_bytes": 0,
-        "total_bytes": total_bytes,
-        "file_count": len(repo_files),
-    }
-)
-
-monitor_state = {"done": False}
-
-
-def compute_progress():
-    downloaded_bytes = 0
-    active_file = None
-    active_file_bytes = 0
-    active_file_total_bytes = 0
-
-    for relative_path, expected_size in repo_files:
-        if expected_size <= 0:
-            continue
-
-        final_path = local_dir.joinpath(*relative_path.split("/"))
-        final_size = get_file_size(final_path)
-
-        if final_size >= expected_size:
-            downloaded_bytes += expected_size
-            continue
-
-        partial_size = max(final_size, get_incomplete_size(relative_path))
-        partial_size = min(partial_size, expected_size)
-        downloaded_bytes += partial_size
-
-        if partial_size > 0 and partial_size < expected_size and partial_size > active_file_bytes:
-            active_file = relative_path
-            active_file_bytes = int(partial_size)
-            active_file_total_bytes = int(expected_size)
-
-    if total_bytes > 0:
-        progress = int((downloaded_bytes / total_bytes) * 100)
-    else:
-        progress = 0
-
-    return int(downloaded_bytes), int(progress), active_file, active_file_bytes, active_file_total_bytes
-
-
-def monitor_progress():
-    previous_bytes = 0
-    previous_time = time.monotonic()
-    last_change_time = previous_time
-
-    while True:
-        downloaded_bytes, progress, active_file, active_file_bytes, active_file_total_bytes = compute_progress()
-        now = time.monotonic()
-
-        elapsed = max(now - previous_time, 1e-6)
-        delta = max(downloaded_bytes - previous_bytes, 0)
-        speed_bps = int(delta / elapsed)
-
-        if downloaded_bytes > previous_bytes:
-            last_change_time = now
-
-        stall_seconds = int(now - last_change_time)
-        stalled = stall_seconds >= STALL_THRESHOLD_SECONDS and downloaded_bytes < total_bytes
-
-        emit(
-            {
-                "event": "progress",
-                "status": "stalled" if stalled else "downloading",
-                "progress": progress,
-                "downloaded_bytes": downloaded_bytes,
-                "total_bytes": total_bytes,
-                "speed_bps": speed_bps,
-                "stall_seconds": stall_seconds,
-                "active_file": active_file,
-                "active_file_bytes": active_file_bytes,
-                "active_file_total_bytes": active_file_total_bytes,
-            }
-        )
-
-        previous_bytes = downloaded_bytes
-        previous_time = now
-
-        if monitor_state["done"]:
-            break
-
-        time.sleep(HEARTBEAT_SECONDS)
-
-
-monitor_thread = threading.Thread(target=monitor_progress, daemon=True)
-monitor_thread.start()
-
-try:
-    snapshot_download(
-        repo_id=repo_id,
-        repo_type="model",
-        local_dir=str(local_dir),
-        local_dir_use_symlinks=False,
-    )
-finally:
-    monitor_state["done"] = True
-    monitor_thread.join(timeout=5)
-"#;
-
+        let cache = DirectoryService::get_ai_models_path()?;
         let control = AI_MODEL_DOWNLOAD_CONTROL
             .lock()
             .map_err(|_| "Model download control is unavailable".to_string())?
             .clone()
             .ok_or_else(|| "Model download was not initialized".to_string())?;
-        if control.cancel_requested.load(Ordering::SeqCst) {
-            return Err("Model download cancelled".to_string());
-        }
         let _ = app_handle.emit("ai-model-download-progress", Self::model_download_status());
 
-        let mut command = Command::new(uv);
-        command.args([
-            "run", "--no-project", "--isolated", "--python", "3.12",
-            "--with", "huggingface-hub>=0.34,<1", "python",
-        ]);
-        command
-            .arg("-u")
-            .arg("-c")
-            .arg(downloader_script)
-            .arg(repo_id)
-            .arg(model_path.to_string_lossy().to_string())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        configure_std_command(&mut command);
-
-        let mut child = command
-            .spawn()
-            .map_err(|e| format!("Failed to launch model download process: {}", e))?;
-
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or("Failed to capture download stdout")?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or("Failed to capture download stderr")?;
-
-        {
-            let mut active_child = control
-                .child
-                .lock()
-                .map_err(|_| "Model download process control is unavailable".to_string())?;
-            *active_child = Some(child);
-            if control.cancel_requested.load(Ordering::SeqCst) {
-                if let Some(process) = active_child.as_mut() {
-                    let _ = process.kill();
-                }
-            }
-        }
-
-        let stderr_handle = std::thread::spawn(move || {
-            let mut buffer = String::new();
-            let mut reader = BufReader::new(stderr);
-            let _ = reader.read_to_string(&mut buffer);
-            buffer
-        });
-
-        for line in BufReader::new(stdout).lines().flatten() {
-            if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&line) {
-                if payload.get("event").and_then(|v| v.as_str()) == Some("progress") {
-                    let progress = payload.get("progress").and_then(|v| v.as_i64());
-                    let status = payload
-                        .get("status")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("downloading");
-                    let downloaded_bytes = payload.get("downloaded_bytes").and_then(|v| v.as_i64());
-                    let total_bytes = payload.get("total_bytes").and_then(|v| v.as_i64());
-                    let speed_bps = payload.get("speed_bps").and_then(|v| v.as_i64());
-                    let stall_seconds = payload.get("stall_seconds").and_then(|v| v.as_i64());
-                    let active_file = payload.get("active_file").and_then(|v| v.as_str());
-                    let active_file_bytes =
-                        payload.get("active_file_bytes").and_then(|v| v.as_i64());
-                    let active_file_total_bytes = payload
-                        .get("active_file_total_bytes")
-                        .and_then(|v| v.as_i64());
-
-                    if let Ok(mut download) = AI_MODEL_DOWNLOAD_STATUS.lock() {
-                        if !download.cancel_requested {
-                            download.status = status.to_string();
-                        }
-                        download.progress =
-                            progress.and_then(|value| u8::try_from(value.clamp(0, 100)).ok());
-                        download.downloaded_bytes =
-                            downloaded_bytes.and_then(|value| u64::try_from(value).ok());
-                        download.total_bytes =
-                            total_bytes.and_then(|value| u64::try_from(value).ok());
-                        download.speed_bps = speed_bps.and_then(|value| u64::try_from(value).ok());
-                        download.stall_seconds = stall_seconds
-                            .and_then(|value| u64::try_from(value).ok())
-                            .unwrap_or(0);
-                        download.current_file = active_file.map(str::to_string);
-                        download.current_file_bytes =
-                            active_file_bytes.and_then(|value| u64::try_from(value).ok());
-                        download.current_file_total_bytes =
-                            active_file_total_bytes.and_then(|value| u64::try_from(value).ok());
-                        download.updated_at_epoch_ms = Utc::now().timestamp_millis();
+        // The controller runs this synchronous entry point on spawn_blocking.
+        // File writes and hashing never occupy a desktop async executor thread.
+        tauri::async_runtime::block_on(download::run(
+            repo_id,
+            &cache,
+            &model_path,
+            &control,
+            |progress| {
+                let snapshot = {
+                    let Ok(mut status) = AI_MODEL_DOWNLOAD_STATUS.lock() else {
+                        return;
+                    };
+                    if status.cancel_requested {
+                        return;
                     }
-
-                    let _ = app_handle.emit(
-                        "ai-model-download-progress",
-                        json!({
-                            "repoId": repo_id,
-                            "status": status,
-                            "progress": progress,
-                            "downloadedBytes": downloaded_bytes,
-                            "totalBytes": total_bytes,
-                            "speedBps": speed_bps,
-                            "stallSeconds": stall_seconds,
-                            "currentFile": active_file,
-                            "currentFileBytes": active_file_bytes,
-                            "currentFileTotalBytes": active_file_total_bytes,
-                            "updatedAtEpochMs": Utc::now().timestamp_millis()
-                        }),
-                    );
-                } else if payload.get("event").and_then(|v| v.as_str()) == Some("metadata_error") {
-                    let message = payload
-                        .get("message")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Failed to read repository metadata for byte progress");
-                    if let Ok(mut download) = AI_MODEL_DOWNLOAD_STATUS.lock() {
-                        download.message = Some(message.to_string());
-                        download.updated_at_epoch_ms = Utc::now().timestamp_millis();
-                    }
-                    let _ = app_handle.emit(
-                        "ai-model-download-progress",
-                        json!({
-                            "repoId": repo_id,
-                            "status": "downloading",
-                            "message": message
-                        }),
-                    );
-                }
-            }
-        }
-
-        let status = {
-            let mut active_child = control
-                .child
-                .lock()
-                .map_err(|_| "Model download process control is unavailable".to_string())?;
-            active_child
-                .as_mut()
-                .ok_or_else(|| "Model download process is unavailable".to_string())?
-                .wait()
-                .map_err(|e| format!("Failed to wait for download: {}", e))?
-        };
-        let stderr_output = stderr_handle.join().unwrap_or_default().trim().to_string();
-
-        if control.cancel_requested.load(Ordering::SeqCst) {
-            return Err("Model download cancelled".to_string());
-        }
-
-        if !status.success() {
-            let message = if !stderr_output.is_empty() {
-                stderr_output
-            } else {
-                "Unknown model download error".to_string()
-            };
-            return Err(message);
-        }
-
-        Ok(())
+                    progress.apply(&mut status);
+                    status.clone()
+                };
+                let _ = app_handle.emit("ai-model-download-progress", snapshot);
+            },
+        ))
     }
 }
 
@@ -850,10 +523,10 @@ fn get_latest_checkpoint(model_dir: &Path) -> Option<i64> {
 }
 
 fn is_safe_repo_id(value: &str) -> bool {
-    if value.trim().is_empty()
-        || value.starts_with('/')
-        || value.contains('\\')
+    if value.split('/').count() > 2
+        || !value.split('/').all(download::safe_component)
         || value.contains("..")
+        || value.split('/').any(|part| part.starts_with('.'))
     {
         return false;
     }
@@ -863,7 +536,8 @@ fn is_safe_repo_id(value: &str) -> bool {
 }
 
 fn is_safe_model_name(value: &str) -> bool {
-    if value.trim().is_empty()
+    if !download::safe_component(value)
+        || value.starts_with('.')
         || value.starts_with('/')
         || value.contains('\\')
         || value.contains("..")
@@ -914,11 +588,9 @@ mod tests {
 
     #[test]
     fn download_destination_is_inside_the_sync_cache_path() {
-        let cache_path =
-            DirectoryService::get_ai_models_path().expect("model sync cache path");
-        let download_path =
-            DirectoryService::get_ai_model_repository_path("vulcan/example-model")
-                .expect("model download path");
+        let cache_path = DirectoryService::get_ai_models_path().expect("model sync cache path");
+        let download_path = DirectoryService::get_ai_model_repository_path("vulcan/example-model")
+            .expect("model download path");
 
         assert_eq!(
             download_path,

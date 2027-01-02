@@ -1,8 +1,11 @@
 //! Owner-only audio commands. Never expose a shell or a raw event tool to an agent.
-use super::{load, login, registry, ChannelMsg};
+mod dictation;
+mod guard;
+mod transport;
+
+use super::{load, login, registry};
 use serde_json::{json, Value};
 use std::{net::Ipv4Addr, time::Duration};
-use tokio::io::AsyncWriteExt;
 
 pub(in crate::workspace) fn valid_text(text: &str) -> bool {
     !text.trim().is_empty()
@@ -85,21 +88,6 @@ fn event(body: &Value, snapshot: &Value) -> Result<(Ipv4Addr, Value), String> {
     ))
 }
 
-// The managed runtime changes with each firmware update. Only accept its
-// fixed install layout. The script and interpreter selector are constants.
-// User text is never interpolated in either program or the SSH command.
-fn helper(script: &str) -> String {
-    const BOOT: &str = r#"import os,re,subprocess,sys
-unit=subprocess.check_output(["/usr/bin/systemctl","show","sourccey-host","-p","ExecStart","--value"],text=True,timeout=3)
-path=re.search(r"path=(/home/[a-zA-Z0-9_-]+/\.local/share/sourccey/[0-9a-f]{16}/bin/python) ;",unit)[1]
-os.execv(path,[path,"-I","-c",sys.argv[1]])"#;
-    format!(
-        "/usr/bin/python3 -I -c '{}' '{}'",
-        BOOT.replace('\'', "'\\''"),
-        script.replace('\'', "'\\''")
-    )
-}
-
 async fn snapshot(token: &str, body: &Value) -> Result<(Ipv4Addr, Value), String> {
     let id = body["robot"].as_str().ok_or("Select a robot first.")?;
     let data =
@@ -129,7 +117,8 @@ static ACTIVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 async fn open(
     token: &str,
     body: &Value,
-) -> Result<(Ipv4Addr, Option<super::Session>, Value), String> {
+    listening: bool,
+) -> Result<(transport::Transport, Value), String> {
     let (ip, first) = snapshot(token, body).await?;
     let robot = body["robot"].as_str().unwrap().to_owned();
     let credentials = tokio::task::spawn_blocking(move || load(ip, &robot))
@@ -152,114 +141,39 @@ async fn open(
     } else {
         None
     };
+    let link = if listening {
+        transport::guarded(ip, saved).await?
+    } else {
+        transport::open(ip, saved).await?
+    };
+    // Revalidate after SSH login and the bounded connection handshake.
     let (latest_ip, request) = snapshot(token, body).await?;
-    if ip != latest_ip || first["session_id"] != request["session_id"] {
+    if ip != latest_ip
+        || ["session_id", "robot_id", "profile_id"]
+            .iter()
+            .any(|&key| first[key] != request[key])
+    {
         return Err("Audio session changed. Request audio again.".into());
     }
-    Ok((ip, saved, request))
-}
-fn ssh(ip: Ipv4Addr, command: String) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new("ssh");
-    cmd.args([
-        "-T",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "StrictHostKeyChecking=yes",
-        "-o",
-        "ConnectTimeout=5",
-        "-o",
-        "ClearAllForwardings=yes",
-        "-o",
-        "ForwardAgent=no",
-        "-o",
-        "ConnectionAttempts=1",
-    ])
-    .arg(format!("sourccey@{ip}"))
-    .arg(command)
-    .kill_on_drop(true)
-    .stdin(std::process::Stdio::piped())
-    .stdout(std::process::Stdio::piped())
-    .stderr(std::process::Stdio::null());
-    crate::utils::windows_process::configure_tokio_command(&mut cmd);
-    cmd
+    Ok((link, request))
 }
 
 pub(in crate::workspace) async fn run(token: &str, body: &Value) -> Result<Value, String> {
     let _guard = ACTIVE
         .try_lock()
         .map_err(|_| "An audio request is already in progress.")?;
-    let (ip, saved, request) = open(token, body).await?;
-    let command = helper(include_str!("robot_audio.py"));
-    let input = format!("{request}\n");
-    let bytes = tokio::time::timeout(Duration::from_secs(75), async {
-        if let Some(session) = saved {
-            let mut channel = session
-                .channel_open_session()
-                .await
-                .map_err(|_| "SSH unavailable.")?;
-            channel
-                .exec(true, command)
-                .await
-                .map_err(|_| "Robot audio unavailable.")?;
-            channel
-                .data(input.as_bytes())
-                .await
-                .map_err(|_| "Audio request interrupted.")?;
-            channel
-                .eof()
-                .await
-                .map_err(|_| "Audio request interrupted.")?;
-            let mut output = Vec::new();
-            let mut success = false;
-            while let Some(msg) = channel.wait().await {
-                match msg {
-                    ChannelMsg::Data { data } => {
-                        if output.len() + data.len() > 1024 {
-                            return Err(String::from("Invalid audio response."));
-                        }
-                        output.extend_from_slice(&data);
-                    }
-                    ChannelMsg::ExitStatus { exit_status } => success = exit_status == 0,
-                    _ => {}
-                }
-            }
-            if !success {
-                return Err("Robot audio result unconfirmed.".into());
-            }
-            return Ok(output);
-        }
-        // Same strict key-based fallback as remote start.
-        let mut cmd = ssh(ip, command);
-        let mut child = cmd.spawn().map_err(|_| "Set up SSH in robot settings.")?;
-        child
-            .stdin
-            .take()
-            .ok_or("SSH input unavailable.")?
-            .write_all(input.as_bytes())
-            .await
-            .map_err(|_| "Audio request interrupted.")?;
-        let output = child
-            .wait_with_output()
-            .await
-            .map_err(|_| "Audio result unconfirmed.")?;
-        if output.status.code() == Some(255) {
-            return Err("Set up SSH in robot settings.".into());
-        }
-        if !output.status.success() {
-            return Err("Robot audio service unavailable.".into());
-        }
-        Ok(output.stdout)
-    })
-    .await
-    .map_err(|_| "Audio result unconfirmed. Check the robot before retrying.")??;
-    let result = serde_json::from_slice(&bytes).map_err(|_| "Invalid robot audio response.")?;
+    let (mut link, request) = open(token, body, false).await?;
+    let limit = request["command"]["max_duration_ms"]
+        .as_u64()
+        .ok_or("Invalid audio duration.")?;
+    let result = link
+        .exchange(&request, 1, Duration::from_millis(limit + 3000))
+        .await?;
     response(result, body["name"] == "check_microphone_level")
 }
 
 use crate::packages::whisper;
 use std::time::Instant;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, BufReader};
 
 struct Dictation {
     id: String,
@@ -302,57 +216,6 @@ fn signal(id: &str, action: &str) -> Result<Value, String> {
     }
     Ok(json!({"stage":state.stage,"finish":state.finish,"db":state.level}))
 }
-async fn record(
-    id: &str,
-    request: &Value,
-    read: impl AsyncRead + Unpin,
-    mut write: impl AsyncWrite + Unpin,
-) -> Result<Vec<u8>, String> {
-    let mut reader = BufReader::new(read.take(720000));
-    write
-        .write_all(format!("{request}\n").as_bytes())
-        .await
-        .map_err(|_| INTERRUPTED)?;
-    let mut tick = tokio::time::interval(Duration::from_millis(300));
-    let mut ready = false;
-    let mut lines = (&mut reader).lines();
-    let size = loop {
-        tokio::select! {
-            next=lines.next_line()=>{
-                let line=next.map_err(|_|INTERRUPTED)?.ok_or(INTERRUPTED)?;
-                match line.as_str(){
-                    "ready" if !ready=>{ready=true;tick.reset_immediately();}
-                    _ if ready && line.starts_with("level ")=>{
-                        let db=line[6..].parse::<i32>().map_err(|_|INTERRUPTED)?;
-                        signal(id,"listening")?;
-                        if let Some(s)=VOICE.lock().map_err(|_|CANCELLED)?.as_mut().filter(|s|s.id==id){s.level=db.clamp(-100,0);}
-                    }
-                    _=>break line.parse::<usize>().map_err(|_|INTERRUPTED)?
-                }
-            }
-            _=tick.tick(), if ready=>{
-                let state=signal(id,"check");
-                let data=match &state{
-                    Err(_)=>b"x",
-                    Ok(v) if v["finish"]==true=>b"f",
-                    _=>b"."
-                };
-                write.write_all(data).await.map_err(|_|INTERRUPTED)?;
-                state?;
-            }
-        }
-    };
-    if size == 0 {
-        return Err("No complete phrase detected. Please try again.".into());
-    }
-    if !(9644..=640044).contains(&size) {
-        return Err("Speak a little longer and try again.".into());
-    }
-    let mut wav = vec![0u8; size];
-    reader.read_exact(&mut wav).await.map_err(|_| INTERRUPTED)?;
-    validate(&wav)?;
-    Ok(wav)
-}
 fn validate(wav: &[u8]) -> Result<(), String> {
     if wav.len() < 9644
         || wav.len() > 640044
@@ -377,33 +240,24 @@ fn validate(wav: &[u8]) -> Result<(), String> {
 }
 async fn capture(token: &str, body: &Value, id: &str) -> Result<Vec<u8>, String> {
     let _guard = ACTIVE.try_lock().map_err(|_| "Robot audio is busy.")?;
-    let (ip, saved, mut request) = open(token, body).await?;
+    let (mut link, mut request) = open(token, body, true).await?;
     request["command"] = json!({"operation":"start_listening","device_id":"microphone"});
     request["conversation"] = json!(body["conversation"] == true);
     signal(id, "check")?;
-    let command = helper(include_str!("dictate.py"));
-    if let Some(session) = saved {
-        let channel = session
-            .channel_open_session()
-            .await
-            .map_err(|_| INTERRUPTED)?;
-        channel.exec(true, command).await.map_err(|_| INTERRUPTED)?;
-        let (read, write) = tokio::io::split(channel.into_stream());
-        return record(id, &request, read, write).await;
-    }
-    let mut process = ssh(ip, command)
-        .spawn()
-        .map_err(|_| "Set up SSH in robot settings.")?;
-    let result = record(
-        id,
-        &request,
-        process.stdout.take().ok_or(INTERRUPTED)?,
-        process.stdin.take().ok_or(INTERRUPTED)?,
-    )
-    .await;
-    let _ = tokio::time::timeout(Duration::from_secs(3), process.wait()).await;
-    result
+    dictation::capture(id, request, &mut link).await
 }
+
+// A dropped Tauri request must release UI ownership even when the capture
+// future is cancelled. The robot watchdog owns cleanup on a lost channel.
+struct VoiceOwner;
+impl Drop for VoiceOwner {
+    fn drop(&mut self) {
+        if let Ok(mut voice) = VOICE.lock() {
+            *voice = None;
+        }
+    }
+}
+
 pub(in crate::workspace) async fn voice(
     token: &str,
     app: tauri::AppHandle,
@@ -430,7 +284,8 @@ pub(in crate::workspace) async fn voice(
         cancelled: false,
         level: -90,
     });
-    let result=async {
+    let _owner = VoiceOwner;
+    async {
         let conversation=body["conversation"]==true;
         signal(id,"check")?;
         let preflight=json!({"robot":body["robot"],"epoch":body["epoch"],"name":"check_microphone_level","confirmed":true,"conversation":conversation});
@@ -443,9 +298,7 @@ pub(in crate::workspace) async fn voice(
         let text=whisper::transcribe(&dir,wav).await?;
         signal(id,"check")?;
         Ok(json!({"text":text}))
-    }.await;
-    *VOICE.lock().map_err(|_| CANCELLED)? = None;
-    result
+    }.await
 }
 
 #[cfg(test)]
@@ -477,7 +330,7 @@ mod tests {
         body["confirmed"] = json!(true);
         let (_, speech) = event(&body, &snapshot).unwrap();
         assert_eq!(speech["command"]["text"], body["text"]);
-        assert!(!helper(include_str!("robot_audio.py")).contains("Hello World"));
+        assert!(!guard::COMMAND.contains("Hello World"));
         body["name"] = json!("check_microphone_level");
         let (_, mic) = event(&body, &snapshot).unwrap();
         assert_eq!(

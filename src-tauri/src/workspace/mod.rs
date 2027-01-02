@@ -7,10 +7,6 @@ pub(crate) mod agent_surface;
 mod harness;
 pub mod execution;
 mod registry;
-mod robot_io;
-mod native_camera;
-mod native_control;
-mod native_session;
 mod remote_start;
 mod voice_session;
 #[cfg(debug_assertions)]
@@ -27,7 +23,12 @@ use axum::{
     Router,
 };
 use serde_json::{json, Value};
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, sync::LazyLock, time::Duration};
+use vulcan_sdk::client::Connector;
+
+// Share one SDK session per endpoint across previews, recording and commands.
+// Workspace authorization and robot selection stay in Studio's registry.
+static ROBOTS: LazyLock<Connector> = LazyLock::new(Connector::default);
 
 fn simulator_enabled() -> bool {
     std::env::var("VULCAN_SIMULATOR").as_deref() == Ok("1")
@@ -331,6 +332,7 @@ pub fn workspace_info(state: tauri::State<'_, DesktopWorkspace>) -> Value {
 }
 
 #[tauri::command]
+#[expect(clippy::too_many_arguments, reason = "Keep the named arguments of the existing Tauri preview command compatible with Studio webviews")]
 pub async fn workspace_camera_frame(
     state: tauri::State<'_, DesktopWorkspace>,
     robot_id: String,
@@ -628,9 +630,9 @@ mod desktop_tests {
     }
 }
 
-/// Checking updates never creates a transport worker or acquires robot ownership.
-pub async fn ensure_update_idle(app: &tauri::AppHandle) -> Result<(), String> {
-    let status = robot_io::request(app, "status", json!({})).await?;
+/// Checking updates never opens a connection or acquires robot ownership.
+pub async fn ensure_update_idle(_app: &tauri::AppHandle) -> Result<(), String> {
+    let status = ROBOTS.status(None, false);
     if status["connections"].as_array().is_some_and(|items| items.iter().any(|item| item["control"]["active"] == true)) {
         return Err("Release manual controls before installing a desktop update.".into());
     }

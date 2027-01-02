@@ -429,16 +429,6 @@ impl UploadService {
         }
     }
 
-    #[cfg(test)]
-    fn dataset_name_from_repo_id(repo_id: &str) -> Result<String, String> {
-        let normalized = repo_id.trim().trim_end_matches('/');
-        let name = normalized.rsplit('/').next().unwrap_or_default();
-        if name.is_empty() || matches!(name, "." | "..") {
-            return Err("Recording repo ID does not contain a valid dataset name".to_string());
-        }
-        Ok(name.to_string())
-    }
-
     fn read_discovered_info(root: &str, info_path: &str) -> Result<serde_json::Value, String> {
         const MAX_INFO_BYTES: u64 = 1024 * 1024;
 
@@ -565,15 +555,6 @@ mod tests {
         );
         assert!(UploadService::object_key_segment("", "robotId").is_err());
         assert!(UploadService::object_key_segment("..", "robotId").is_err());
-    }
-
-    #[test]
-    fn derives_dataset_name_from_lerobot_repo_id() {
-        assert_eq!(
-            UploadService::dataset_name_from_repo_id("local/folding-shirts").unwrap(),
-            "folding-shirts"
-        );
-        assert!(UploadService::dataset_name_from_repo_id("/").is_err());
     }
 
     #[test]

@@ -1,13 +1,17 @@
-use super::{json, robot_io, Instant, Result, Value, SPEED};
+use super::{json, Instant, Result, Value, ROBOTS, SPEED};
 use std::io::{BufWriter, Seek, Write};
 use tokio::sync::mpsc;
+use vulcan_sdk::{
+    client::{Capture, Lease},
+    recording::RIG,
+};
 
 const MAX_FRAMES: usize = 30 * 300;
 const WRITE_ERROR: &str = "Could not spool the recording. Check disk space.";
 
 enum Images {
     Operator(Vec<u8>),
-    Robot([Jpeg; 5]),
+    Robot([Jpeg; RIG.len()]),
 }
 struct Sample {
     metadata: Value,
@@ -114,7 +118,9 @@ impl Recording {
         let (state, age) = if !self.native {
             (self.feedback.clone(), self.observed.elapsed().as_secs_f64())
         } else {
-            let mut current = robot_io::recording_status(ip).ok_or("Recording connection lost.")?;
+            let mut current = ROBOTS
+                .recording_status(ip)
+                .ok_or("Recording connection lost.")?;
             if current["linkEpoch"] != self.epoch
                 || current["commandsEnabled"] != true
                 || current["status"] != "connected"
@@ -157,7 +163,6 @@ impl Recording {
     }
 }
 
-use super::super::native_camera::{Capture, Lease};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc, Mutex,
@@ -170,19 +175,19 @@ struct Rig {
     task: tokio::task::JoinHandle<Result<()>>,
 }
 type Jpeg = Arc<Vec<u8>>;
-type Group = [(u64, Jpeg); 5];
+type Group = [(u64, Jpeg); RIG.len()];
 const MAX_SKEW_MS: u64 = 30;
 
 #[derive(Default)]
 struct Synchronizer {
-    queues: [std::collections::VecDeque<(u64, Jpeg)>; 5],
-    last: [u64; 5],
+    queues: [std::collections::VecDeque<(u64, Jpeg)>; RIG.len()],
+    last: [u64; RIG.len()],
 }
 impl Synchronizer {
     // Preserve host time. Consume each capture once, and retire only heads
     // too old to match any future arrival from the newest feed.
     fn push(&mut self, (i, stamp, bytes): Capture) -> Option<Group> {
-        if stamp <= self.last[i] {
+        if stamp <= *self.last.get(i)? {
             return None;
         }
         self.last[i] = stamp;
@@ -234,7 +239,7 @@ impl Recording {
             .ok_or("Missing robot epoch.")?
             .to_owned();
         let (tx, mut rx) = mpsc::channel(25);
-        let lease = robot_io::subscribe_dataset(ip, &epoch, tx)?;
+        let lease = ROBOTS.subscribe_dataset(ip, &epoch, tx)?;
         let ip = ip.to_string();
         let queue = self.queue.clone();
         let progress = Arc::new(AtomicUsize::new(0));
@@ -255,8 +260,7 @@ impl Recording {
                 let stamps = group.each_ref().map(|f| f.0);
                 let midpoint =
                     u64::midpoint(*stamps.iter().min().unwrap(), *stamps.iter().max().unwrap());
-                let Some((motor, state, age)) =
-                    robot_io::recording_feedback(&ip, &epoch, midpoint)?
+                let Some((motor, state, age)) = ROBOTS.recording_feedback(&ip, &epoch, midpoint)?
                 else {
                     continue;
                 };
@@ -295,6 +299,7 @@ impl Recording {
 fn synchronization_never_reuses_images_or_bridges_gaps() {
     let mut sync = Synchronizer::default();
     let jpeg = Arc::new(vec![1]);
+    assert!(sync.push((RIG.len(), 100, jpeg.clone())).is_none());
     for i in 0..4 {
         assert!(sync.push((i, 100 + i as u64, jpeg.clone())).is_none());
     }

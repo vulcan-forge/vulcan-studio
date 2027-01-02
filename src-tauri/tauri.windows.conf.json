@@ -8,16 +8,6 @@
             "certificateThumbprint": "41EFFF5C45CBB897FDB8B774AB55C578E6A39CF9",
             "digestAlgorithm": "sha256",
             "timestampUrl": "http://timestamp.sectigo.com"
-        },
-        "resources": {
-            "resources/uv/README.txt": "resources/uv/README.txt",
-            "../scripts/vr_recording/__init__.py": "scripts/vr_recording/__init__.py",
-            "../scripts/vr_recording/naming.py": "scripts/vr_recording/naming.py",
-            "../scripts/vr_recording/runner.py": "scripts/vr_recording/runner.py",
-            "../scripts/vr_recording/teleoperator.py": "scripts/vr_recording/teleoperator.py",
-            "../scripts/vr_recording/vulcan_vr.proto": "scripts/vr_recording/vulcan_vr.proto",
-            "../scripts/vr_recording/vulcan_vr_pb2.py": "scripts/vr_recording/vulcan_vr_pb2.py",
-            "resources/uv/uv.exe": "resources/uv/uv.exe"
         }
     }
 }

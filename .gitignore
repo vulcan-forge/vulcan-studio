@@ -59,8 +59,7 @@ production.env
 # Devops keys
 devops/keys/
 
-# Native uv binary staged temporarily by macOS/Linux release builds
-/src-tauri/resources/uv/uv
+/setup/target/
 
 # Shared Cargo build output
 /crates/target/

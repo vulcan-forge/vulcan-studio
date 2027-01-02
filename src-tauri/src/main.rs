@@ -380,7 +380,7 @@ fn main() {
             // Database initialization
             let app_handle = app.handle();
             tauri::async_runtime::block_on(async {
-                match DatabaseManager::new(&app_handle).await {
+                match DatabaseManager::new(app_handle).await {
                     Ok(db_manager) => {
                         println!("Database initialized successfully");
                         app_handle.manage(db_manager);

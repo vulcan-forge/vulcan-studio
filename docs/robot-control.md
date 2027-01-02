@@ -7,8 +7,8 @@ Connecting verifies the Universal Robot Connector and starts observations.
 It sends no motion commands. With native control enabled, allow TCP 5556
 for telemetry, 5560 for acknowledged commands and 5559 for optional video on
 the trusted LAN. Studio uses the same verified private address for all three.
-Older protocol 3 connections use the advertised ZeroMQ ports through the
-compatibility worker.
+The Rust connector uses the advertised ZeroMQ ports for older protocol 3
+hosts and custom ports. This path has no command receipts. Check live feedback.
 
 Start accepting actions on the robot.
 The paired browser uses the relay. On hosts advertising control.drivers the

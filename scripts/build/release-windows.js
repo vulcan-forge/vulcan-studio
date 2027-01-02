@@ -1,8 +1,7 @@
 // Windows release implementation, dispatched by release.js.
-const { copyFileSync, existsSync, mkdtempSync, rmSync } = require('fs');
+const { existsSync, rmSync } = require('fs');
 const { join } = require('path');
 const { spawnSync } = require('child_process');
-const { tmpdir } = require('os');
 
 const authenticode = process.env.WINDOWS_AUTHENTICODE === 'true';
 const CERTIFICATE_THUMBPRINT = '41EFFF5C45CBB897FDB8B774AB55C578E6A39CF9';
@@ -10,7 +9,6 @@ const EXPECTED_SUBJECT = 'Vulcan Robotics, Inc.';
 const bundleDir = join(process.cwd(), 'src-tauri', 'target', 'release', 'bundle');
 const nsisBundleDir = join(bundleDir, 'nsis');
 const releaseExecutable = join(process.cwd(), 'src-tauri', 'target', 'release', 'VulcanStudio.exe');
-const uvResource = join(process.cwd(), 'src-tauri', 'resources', 'uv', 'uv.exe');
 
 /** @param {string} message */
 function fail(message) {
@@ -68,32 +66,13 @@ function runTauriBuild(args = []) {
     console.log(authenticode ? '[release] Building with Authenticode; SafeNet may request a PIN.' : '[release] Building with updater signing only.');
     rmSync(nsisBundleDir, { recursive: true, force: true });
     console.log('[release] Removed stale NSIS artifacts from previous releases.');
-    const backupDirectory = mkdtempSync(join(tmpdir(), 'vulcan-release-'));
-    const uvBackup = join(backupDirectory, 'uv.exe');
-    const hadUv = existsSync(uvResource);
-    if (!hadUv) {
-        const located = spawnSync('where.exe', ['uv.exe'], { encoding: 'utf8' });
-        const source = located.status === 0 ? String(located.stdout).split(/\r?\n/)[0].trim() : '';
-        if (!source || !existsSync(source)) fail('uv.exe is required on PATH for Windows release builds.');
-        copyFileSync(source, uvResource);
-    }
-    copyFileSync(uvResource, uvBackup);
-    /** @type {ReturnType<typeof spawnSync>} */
-    let result;
-    try {
-        result = spawnSync('bun', ['scripts/build/tauri-env.js', 'build', ...(authenticode ? [] : ['--config', JSON.stringify({ bundle: { windows: { certificateThumbprint: null } } })]), ...args], {
-            cwd: process.cwd(),
-            env: { ...process.env, VULCAN_RELEASE_BUILD: '1' },
-            stdio: 'inherit',
-            // bun is a native executable; a shell strips quotes from the JSON config.
-            shell: false,
-        });
-    } finally {
-        if (hadUv) copyFileSync(uvBackup, uvResource);
-        else rmSync(uvResource, { force: true });
-        rmSync(backupDirectory, { recursive: true, force: true });
-        console.log('[release] Restored the unsigned source copy of uv.exe.');
-    }
+    const result = spawnSync('bun', ['scripts/build/tauri-env.js', 'build', ...(authenticode ? [] : ['--config', JSON.stringify({ bundle: { windows: { certificateThumbprint: null } } })]), ...args], {
+        cwd: process.cwd(),
+        env: { ...process.env, VULCAN_RELEASE_BUILD: '1' },
+        stdio: 'inherit',
+        // bun is a native executable; a shell strips quotes from the JSON config.
+        shell: false,
+    });
     if (result.error instanceof Error && result.error.message) {
         fail(`Failed to start Tauri build: ${result.error.message}`);
     }

@@ -136,8 +136,7 @@ impl DirectoryService {
         let cache_dir = Self::get_ai_models_path()?;
         let repo_folder_name = repo_id
             .split('/')
-            .filter(|segment| !segment.trim().is_empty())
-            .next_back()
+            .rfind(|segment| !segment.trim().is_empty())
             .unwrap_or(repo_id)
             .trim();
         let safe_repo_folder_name = Self::validate_path_segment(repo_folder_name, "repo_id")?;

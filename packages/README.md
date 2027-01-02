@@ -23,4 +23,4 @@ The native driver in `src-tauri/src/packages/whisper.rs` pins the whisper.cpp CP
 
 Desktop and the remote helper exchange heartbeats while recording. Ordinary disconnects, focus loss, cancellation and missing heartbeats end the request. The helper requests Stop in its cleanup path. If the host itself fails to acknowledge Stop, check the microphone activity in kiosk Audio settings and disable it there. The underlying host may retain up to 6.4 seconds in its bounded RAM buffer after Stop. Desktop passes the WAV via stdin, keeps the result in an editable draft and does not save an audio file. Only sending a draft submits text through the selected chat.
 
-For testing, run `python -B tests/workspace/test_dictation.py`, the workspace browser suite, and from src-tauri run `cargo test --bin VulcanStudio whisper_end_to_end -- --ignored` on Windows x64 to test the real package in a disposable directory.
+For testing, run `bun run test:rust remote_start::audio`, the workspace browser suite, and from src-tauri run `cargo test --bin VulcanStudio whisper_end_to_end -- --ignored` on Windows x64 to test the real package in a disposable directory.

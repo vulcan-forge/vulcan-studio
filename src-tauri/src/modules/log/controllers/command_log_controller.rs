@@ -23,7 +23,7 @@ pub async fn get_command_log(
         .get_command_log(id)
         .await
         .map_err(|e| e.to_string())?;
-    return Ok(command_log);
+    Ok(command_log)
 }
 
 //-------------------------------------------------------------------------//
@@ -41,7 +41,7 @@ pub async fn add_command_log(
         .add_command_log(command_log.into())
         .await
         .map_err(|e| e.to_string())?;
-    return Ok(command_log);
+    Ok(command_log)
 }
 
 //-------------------------------------------------------------------------//
@@ -58,7 +58,7 @@ pub async fn update_command_log(
         .update_command_log(command_log.into())
         .await
         .map_err(|e| e.to_string())?;
-    return Ok(command_log);
+    Ok(command_log)
 }
 
 //-------------------------------------------------------------------------//
@@ -72,7 +72,7 @@ pub async fn delete_command_log(app_handle: AppHandle, id: String) -> Result<boo
         .delete_command_log(id)
         .await
         .map_err(|e| e.to_string())?;
-    return Ok(true);
+    Ok(true)
 }
 
 #[tauri::command]
@@ -83,7 +83,7 @@ pub async fn delete_all_command_logs(app_handle: AppHandle) -> Result<bool, Stri
         .delete_all_command_logs()
         .await
         .map_err(|e| e.to_string())?;
-    return Ok(true);
+    Ok(true)
 }
 
 //-------------------------------------------------------------------------//
@@ -106,5 +106,5 @@ pub async fn get_command_logs_paginated(
             e.to_string()
         })?;
 
-    return Ok(command_logs);
+    Ok(command_logs)
 }

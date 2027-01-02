@@ -54,8 +54,8 @@ pub(super) fn app() -> Result<AppHandle, String> {
 // Release local work on detach, retaining only the verified endpoint and sensors.
 pub(super) async fn detach_workspace(id: &str) {
     let ip = history().get(id).filter(|h| h.connected).and_then(|h| h.ip.clone());
-    let (Some(ip), Ok(handle)) = (ip, app()) else { return };
-    let result = super::robot_io::request(&handle, "suspend", json!({"ipAddress":ip})).await;
+    let Some(ip) = ip else { return };
+    let result = super::ROBOTS.request("suspend", json!({"ipAddress":ip})).await;
     super::camera_teleop::stop(id, "Workspace detached.").await;
     record(id, "workspace_link", "detached",
         json!({"releaseError":result.err()}), false);
@@ -76,37 +76,33 @@ fn missing_endpoint(entry: &mut History, ip: Option<&str>) -> Option<Value> {
     Some(endpoint)
 }
 
-async fn recover_missing_worker(handle: &AppHandle, id: &str, ip: Option<&str>) {
+async fn recover_missing_session(id: &str, ip: Option<&str>) {
     let Ok(_guard) = LIFECYCLE.try_lock() else { return };
     // A stale monitor snapshot must never undo an explicit Disconnect.
     let endpoint = history().get_mut(id).and_then(|entry| missing_endpoint(entry, ip));
     if let Some(endpoint) = endpoint {
-        let result = super::robot_io::request(handle, "restore", endpoint).await;
+        let result = super::ROBOTS.request("restore", endpoint).await;
         record(id, "robot_transport", if result.is_ok() { "restoring" } else { "failed" },
                json!({"error":result.err()}), false);
     }
 }
 
 pub fn initialize(handle: AppHandle) {
-    if APP.set(handle.clone()).is_err() {
+    if APP.set(handle).is_err() {
         return;
     }
-    let monitor = handle;
     tauri::async_runtime::spawn(async move {
         let mut timer = tokio::time::interval(std::time::Duration::from_millis(500));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             timer.tick().await;
             super::camera_teleop::watchdog().await;
-            // Keep the watchdog active without polling a disconnected worker.
+            // Keep the watchdog active without polling when disconnected.
             if !history().values().any(|h| h.connected) {
                 continue;
             }
-            let data = super::robot_io::request(&monitor, "status", json!({})).await;
-            let connections = data
-                .as_ref()
-                .ok()
-                .and_then(|v| v["connections"].as_array())
+            let data = super::ROBOTS.status(None, false);
+            let connections = data["connections"].as_array()
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             let watched: Vec<(String, Option<String>)> = history()
@@ -121,9 +117,7 @@ pub fn initialize(handle: AppHandle) {
                 if let Some(connection) = connection {
                     super::registry::update_native_observation(&id, connection);
                 }
-                let state = if data.is_err() { "transport_error" } else {
-                    connection.and_then(|c| c["status"].as_str()).unwrap_or("disconnected")
-                };
+                let state = connection.and_then(|c| c["status"].as_str()).unwrap_or("disconnected");
                 let event = connection.and_then(|c| c.get("lastLinkEvent")).cloned();
                 let changed = {
                     let mut h = history();
@@ -135,7 +129,7 @@ pub fn initialize(handle: AppHandle) {
                 };
                 if changed {
                     record(&id, "observation_link", state, json!({
-                        "event":event, "workerError":data.as_ref().err(),
+                        "event":event,
                         "commandReady":connection.map(|c| &c["commandReady"]),
                         "observationReady":connection.map(|c| &c["observationReady"]),
                         "ageSeconds":connection.map(|c| &c["observationAgeSeconds"]),
@@ -144,9 +138,9 @@ pub fn initialize(handle: AppHandle) {
                         "lastObservationError":connection.map(|c| &c["lastObservationError"])
                     }), false);
                 }
-                // A living worker owns all socket retries, even while stale.
-                if connection.is_none() && data.is_ok() {
-                    recover_missing_worker(&monitor, &id, ip.as_deref()).await;
+                // A live session owns all socket retries, even while stale.
+                if connection.is_none() {
+                    recover_missing_session(&id, ip.as_deref()).await;
                 }
             }
         }
@@ -339,21 +333,15 @@ pub(super) async fn camera_guard() -> Result<tokio::sync::MutexGuard<'static, ()
     Ok(guard)
 }
 pub(super) async fn live(robot: &Value) -> Result<Value, String> {
-    live_for(robot, false).await
+    live_for(robot, false)
 }
 
-async fn live_for(robot: &Value, compact: bool) -> Result<Value, String> {
+fn live_for(robot: &Value, compact: bool) -> Result<Value, String> {
     let (id, ip) = target(robot)?;
     if !history().get(id).is_some_and(|h| h.connected && h.ip.as_deref() == Some(ip)) {
         return Err("Connect this robot first".into());
     }
-    let mut data = super::robot_io::request(
-        &app()?, "status", json!({"ipAddress":ip,"jointFeedback":compact}),
-    ).await?;
-    data["connections"]
-        .as_array_mut()
-        .and_then(|list| list.iter_mut().find(|c| c["ipAddress"] == ip))
-        .map(Value::take)
+    super::ROBOTS.connection(ip.parse().map_err(|_| "Invalid robot address.")?, compact)
         .ok_or("Robot observation link is unavailable. Reconnect the robot.".into())
 }
 fn camera_request(id: &str, ip: &str, args: &Value) -> Result<Value, String> {
@@ -373,7 +361,7 @@ pub(super) async fn binary_preview(robot: &Value, args: &Value, target_fps: Opti
     request["afterSample"] = json!(after);
     request["minIntervalMs"] = json!(interval);
     request["targetFps"] = json!(target_fps.map(|fps| fps.clamp(1, 15)));
-    super::robot_io::preview(&app()?, request).await
+    super::ROBOTS.preview(request).await
 }
 
 pub async fn execute(robot: &Value, name: &str, args: &Value) -> Result<Value, String> {
@@ -438,7 +426,7 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
     }
     if matches!(name, "get_robot_capabilities" | "get_robot_observations") {
         let connection = if target(robot).is_ok() {
-            live_for(robot, args["joint_feedback"] == true).await.ok()
+            live_for(robot, args["joint_feedback"] == true).ok()
         } else {
             None
         };
@@ -452,7 +440,7 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
         );
     }
     let (id, ip) = target(robot)?;
-    let app = app()?;
+    app()?;
     if name == "connect_robot" {
         if robot["hostRunning"] == false {
             return Err("Start the robot host before connecting".into());
@@ -460,7 +448,7 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
         let _guard = LIFECYCLE.lock().await;
         let mut endpoint = json!({"ipAddress":ip,"deviceId":robot["localId"].as_str().unwrap_or(id),"commandPort":robot["commandPort"].as_u64().unwrap_or(5555),
                               "observationPort":robot["observationPort"].as_u64().unwrap_or(5556)});
-        let result = super::robot_io::request(&app, "connect", endpoint.clone()).await?;
+        let result = super::ROBOTS.request("connect", endpoint.clone()).await?;
         let profile = &result["connection"]["observation"]["telemetry"]["capabilities"]["connector"];
         if profile.is_object() {
             endpoint["expectedProfile"] = profile.clone();
@@ -476,14 +464,12 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
         return Ok(result);
     }
     if name == "release_robot" {
-        return super::robot_io::request(&app,"control",json!({"ipAddress":ip,"control":{"operation":"release","controllerId":args["controller_id"],"sequence":args["sequence"]}})).await;
+        return super::ROBOTS.request("control",json!({"ipAddress":ip,"control":{"operation":"release","controllerId":args["controller_id"],"sequence":args["sequence"]}})).await;
     }
     if matches!(name, "stop_robot" | "disconnect_robot") {
         super::camera_teleop::stop(id,"Robot stopped.").await;
         let mut errors = vec![];
-        if let Err(error) = super::robot_io::request(
-            &app,
-            "control",
+        if let Err(error) = super::ROBOTS.request("control",
             json!({"ipAddress":ip,"control":{"operation":"stop"}}),
         )
         .await
@@ -498,7 +484,7 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
                 entry.connected = false;
                 entry.endpoint = None;
             }
-            if let Err(error) = super::robot_io::request(&app, "disconnect", json!({"ipAddress":ip})).await {
+            if let Err(error) = super::ROBOTS.request("disconnect", json!({"ipAddress":ip})).await {
                 errors.push(error);
             }
         }
@@ -509,7 +495,7 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
     // The transport checks the observation's age at read time. Avoid fetching
     // the entire status payload again for every camera and every frame.
     if name == "get_robot_camera" {
-        return super::robot_io::request(&app, "camera", camera_request(id, ip, args)?).await;
+        return super::ROBOTS.request("camera", camera_request(id, ip, args)?).await;
     }
     // A delayed status read or operation lock must not turn an old intent
     // into a fresh servo command after the UI's cancellation deadline.
@@ -520,26 +506,11 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
         "step_robot_joint" => args["side"].as_str().unwrap_or_default(),
         _ => return Err("Unknown robot operation".into()),
     };
-    let native = {
+    let epoch = {
         let entries = history();
         let endpoint = entries.get(id).filter(|h| h.connected && h.ip.as_deref() == Some(ip))
             .and_then(|h| h.endpoint.as_ref()).ok_or("Connect this robot first")?;
-        super::robot_io::motion_epoch(ip, endpoint, part)
-    };
-    let epoch = if let Some(epoch) = native {
-        Some(Value::String(epoch?))
-    } else {
-        let connection = live_for(robot, true).await?;
-        if connection["status"] != "connected"
-            || connection["observationAgeSeconds"].as_f64().is_none_or(|age| age > 0.75)
-        {
-            return Err("Fresh robot observations are required. Waiting for the connection.".into());
-        }
-        let profile = &connection["observation"]["telemetry"]["capabilities"]["connector"];
-        if profile["parts"].as_array().is_some_and(|parts| !parts.iter().any(|p| p == part)) {
-            return Err("Operation unavailable for this robot profile.".into());
-        }
-        connection.get("linkEpoch").cloned()
+        Value::String(super::ROBOTS.motion_epoch(ip, endpoint, part)?)
     };
     let _operation = OPERATION.lock().await;
     if super::camera_teleop::occupied(id).await {
@@ -561,14 +532,10 @@ async fn execute_inner(robot: &Value, name: &str, args: &Value) -> Result<Value,
             }
             servo
         };
-        if let Some(epoch) = args.get("link_epoch").or(epoch.as_ref()) {
-            control["linkEpoch"] = epoch.clone();
-        }
+        control["linkEpoch"] = args.get("link_epoch").cloned().unwrap_or(epoch);
         control["controllerId"] = args.get("controller_id").cloned().unwrap_or_else(||json!(format!("desktop-{id}")));
         control["sequence"] = args.get("sequence").cloned().unwrap_or_else(||json!(chrono::Utc::now().timestamp_micros() as u64));
-        return super::robot_io::request(
-            &app,
-            "control",
+        return super::ROBOTS.request("control",
             json!({"ipAddress":ip,"control":control,"submittedAtMs":submitted_ms}),
         )
         .await;

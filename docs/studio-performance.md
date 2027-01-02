@@ -36,5 +36,5 @@ The startup script serves the static export through Playwright routing, stubs AP
 ## Next measurements
 
 1. Time signed release builds from process launch to the first interactive workspace on each OS. Record cold and warm launches separately, along with idle CPU and working set.
-2. Replay the same recorded camera stream at one and multiple camera counts. Profile JPEG base64 encoding in native_camera.rs, IPC, decode and presentation. Compare p95 frame age and dropped frames before changing transport. The current Rust frame clones share storage through Arc.
-3. Compare local and SDK builds with the same robot simulator and recorded telemetry. Collect median and p95 request times alongside release and stop acknowledgement times. Keep the existing control deadlines fixed.
+2. Replay the same recorded camera stream at one and multiple camera counts. Profile JPEG base64 encoding in the SDK’s `vulcan-client/src/native_camera.rs`, IPC, decode and presentation. Compare p95 frame age and dropped frames before changing transport. The current Rust frame clones share storage through Arc.
+3. Compare pre-migration and SDK builds with the same robot simulator and recorded telemetry. Collect median and p95 request times alongside release and stop acknowledgement times. Keep the existing control deadlines fixed.

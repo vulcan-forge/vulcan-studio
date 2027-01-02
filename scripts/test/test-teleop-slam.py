@@ -1,11 +1,7 @@
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyzmq>=26,<28", "protobuf>=6.31,<7"]
-# ///
-"""Run with uv run scripts/test/test-teleop-slam.py [--watch]. No camera, API key or robot required.
+"""Run with python scripts/test/test-teleop-slam.py [--watch]. No camera, API key or robot required.
 
 Exercise Vulcan's actual command encoder and lease expiry with scripted inputs.
-The only sink for motor packets is a Python object. Only synthetic observations
+Only a local simulated protocol 3 host receives motor packets. Only synthetic observations
 go to the new SLAM instance. The MCP client never requests movement.
 """
 
@@ -16,18 +12,21 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import time
 from urllib.request import build_opener, ProxyHandler, Request
 
 desktop = Path(__file__).resolve().parents[2]
-slam = desktop.parent / "sourccey-slam"
-bridge = desktop / "scripts/robot_bridge"
-sys.dont_write_bytecode = True
-sys.path[:0] = [str(bridge), str(bridge / "robot-protocol")]
-import sourccey_pb2 as proto  # noqa: E402
-from robot_control import MotionControls  # noqa: E402
+slam = Path(os.environ.get("SOURCCEY_SLAM_ROOT", desktop.parent / "sourccey-slam"))
+
+
+def request(connector, **fields):
+    print(json.dumps(fields), file=connector.stdin, flush=True)
+    reply = json.loads(connector.stdout.readline())
+    if not reply["ok"]:
+        raise RuntimeError(reply["error"])
+    return reply["actions"]
+
 
 # Synthetic room based on sourccey-slam/examples/survey.rs. Metres, scanner
 # zero along +X, CCW yaw in radians, clockwise LiDAR bearings in degrees.
@@ -66,18 +65,11 @@ class VirtualRobot:
         self.x = self.y = self.yaw = self.speed = self.turn = 0.0
         self.state = {"left_shoulder_lift.pos": 0.0, "right_elbow_flex.pos": 0.0}
 
-    def send(self, packet, flags):
-        action = proto.SourcceyRobotAction.FromString(packet)
-        for key in action.update_fields:
-            if key == "x.vel":
-                self.speed = action.base_target_velocity.x_vel
-            elif key == "theta.vel":
-                self.turn = action.base_target_velocity.theta_vel
-            elif key in self.state:
-                side, joint = key[:-4].split("_", 1)
-                self.state[key] = getattr(
-                    getattr(action, side + "_arm_target_joints"), joint
-                )
+    def receive(self, action):
+        self.speed = action.get("x.vel", self.speed)
+        self.turn = action.get("theta.vel", self.turn)
+        for key in self.state:
+            self.state[key] = action.get(key, self.state[key])
 
     def step(self, dt):
         self.x += math.cos(self.yaw) * self.speed * dt
@@ -85,7 +77,7 @@ class VirtualRobot:
         self.yaw += self.turn * dt
 
 
-def exercise(url, mcp, watch):
+def exercise(url, mcp, watch, connector):
     http = build_opener(ProxyHandler({}))
 
     def observe(path, data):
@@ -121,29 +113,9 @@ def exercise(url, mcp, watch):
     )
     robot = VirtualRobot()
     tick = 0
-    controls = MotionControls(proto, clock=lambda: 10 + tick / 1000)
-    telemetry = {
-        "capabilities": {
-            "command_expiry": True,
-            "stop_motion": True,
-            "base_ready": True,
-            "joint_units": "normalized",
-            "arms": {"left": {"ready": True}, "right": {"ready": True}},
-        },
-        "control": {"actions_enabled": True, "owner": "lan"},
-    }
-    session = {
-        "protocol_version": 3,
-        "command_ready": True,
-        "commands": robot,
-        "observation": {"state": robot.state, "telemetry": telemetry},
-    }
-
     def sample(advance=100):
         nonlocal tick
         tick += advance
-        session["last_packet"] = 10 + tick / 1000
-        telemetry["host_time_ms"] = 10000 + tick
         stamp = {"source": "synthetic-vulcan-teleop", "time_ms": 10000 + tick}
         if tick > 100:
             observe("joints", dict(stamp, state=robot.state))
@@ -178,12 +150,15 @@ def exercise(url, mcp, watch):
                 "joint": "elbow_flex",
                 "delta": 1,
             }
-        controls.handle(session, dict(cmd, controllerId="simulated-camera", sequence=i))
+        for action in request(connector, control=dict(cmd, controllerId="simulated-camera", sequence=i)):
+            robot.receive(action)
         for _ in range(2):
             for _ in range(10):
+                time.sleep(.01)
+                for action in request(connector):
+                    robot.receive(action)
                 robot.step(0.01)
                 tick += 10
-                controls.tick(session)
             sample(0)
         assert robot.speed == robot.turn == 0, "Drive pulse failed to expire"
 
@@ -221,6 +196,7 @@ def main():
         / "target/release"
         / ("sourccey-slam.exe" if os.name == "nt" else "sourccey-slam")
     )
+    subprocess.run(["node", "scripts/test/robot-tests.js", "--fixture"], cwd=desktop, check=True)
     opts = dict(
         cwd=slam,
         text=True,
@@ -243,7 +219,11 @@ def main():
                 **opts,
             )
             try:
-                exercise(match[0], mcp, args.watch)
+                fixture = desktop / "src-tauri/target/sdk-tests/debug/examples" / (
+                    "fixture.exe" if os.name == "nt" else "fixture"
+                )
+                with subprocess.Popen([fixture], stdin=subprocess.PIPE, **opts) as connector:
+                    exercise(match[0], mcp, args.watch, connector)
             finally:
                 mcp.terminate()
                 mcp.wait()

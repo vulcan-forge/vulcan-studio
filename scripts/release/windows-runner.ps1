@@ -2,7 +2,7 @@
 # Register the official Actions runner first using the repository Settings > Actions > Runners instructions.
 # Keep this signing runner restricted to reviewed release tags; never assign it PR workflows.
 $ErrorActionPreference = 'Stop'
-foreach ($tool in @('git', 'node', 'bun', 'cargo', 'uv', 'signtool')) {
+foreach ($tool in @('git', 'node', 'bun', 'cargo', 'signtool')) {
     if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "Missing $tool. Install build prerequisites and reopen this shell." }
 }
 if (-not (Get-Command bash -ErrorAction SilentlyContinue)) { throw 'Git Bash must be available to the runner.' }

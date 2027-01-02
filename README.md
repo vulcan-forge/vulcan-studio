@@ -28,20 +28,26 @@ Finish with the command I can use to start Studio again.
 <details>
 <summary><strong>Manual setup</strong></summary>
 
-Install Git with Git LFS, Bun, Rust, Node.js (see [`.nvmrc`](.nvmrc)) and the [Tauri prerequisites for your platform](https://v2.tauri.app/start/prerequisites/). This checkout also uses Python 3 and [uv](https://docs.astral.sh/uv/getting-started/installation/) for setup.
+Install Git with Git LFS, Bun, Rust, Node.js (see [`.nvmrc`](.nvmrc)) and the [Tauri prerequisites for your platform](https://v2.tauri.app/start/prerequisites/).
+
+**On Windows**, install both Linux compilation targets for the microphone watchdog before running setup.
+
+```sh
+rustup target add aarch64-unknown-linux-musl x86_64-unknown-linux-musl
+```
+
+**On all platforms**, run these commands from the directory where you keep your projects.
 
 ```sh
 git lfs install
 git clone https://github.com/vulcan-forge/vulcan-studio.git
 cd vulcan-studio
 git lfs pull
-bun run setup:check
-bun install --frozen-lockfile
-python3 setup/desktop/setup_dev.py
+bun run setup:dev
 bun tauri dev
 ```
 
-On Windows, use `python` if that is your Python 3 command. If the setup check reports a missing tool, run its version command directly in the same terminal (for example, `cargo --version`). If the required versions are present, continue with `bun install --frozen-lockfile`.
+Setup checks prerequisites, creates a missing `.env` from `.env.example` and installs the locked Bun dependencies. To check prerequisites only, use `bun run setup:check`. Cargo fetches the pinned [Vulcan SDK](https://github.com/vulcan-forge/vulcan-sdk) on first build. You can run Studio without a separate SDK checkout or a Python environment.
 
 When **Discover robots** appears, Studio is ready. Run `bun tauri dev` from the repository root to start it again. [Troubleshoot startup](docs/studio-guide.md#fix-a-failed-launch)
 
@@ -71,7 +77,7 @@ For movement, check the target robot and proposed action before choosing **Run o
 
 ## Developer guide
 
-Studio is an open-source desktop application built with Rust, Tauri, Next.js, TypeScript, and Bun. Sourccey is supported out of the box. To integrate another robot, start with the [connector protocol](docs/universal-connector.md) and [adapter guide](packages/sdk).
+Studio is an open-source desktop application built with Rust, Tauri, Next.js, TypeScript, and Bun. The [Vulcan SDK](docs/rust-architecture.md) handles robot discovery, control, camera streams and recording in Rust. Sourccey is supported out of the box. To integrate another robot, start with the [connector protocol](docs/universal-connector.md) and [TypeScript adapter guide](packages/sdk).
 
 [Studio guide](docs/studio-guide.md) · [Robot controls](docs/robot-control.md) · [Camera teleoperation](docs/studio-guide.md#camera-teleoperation) · [Local datasets](docs/studio-guide.md#local-datasets) · [Development checks](docs/studio-guide.md#checks)
 

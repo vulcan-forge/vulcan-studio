@@ -23,8 +23,9 @@ robot capability or workflow. Build one typed operation shared by the UI and
 authorized tools. Reuse the existing desktop MCP and HTTP registry. Never
 give an agent arbitrary UI scripting, shell access or raw Tauri IPC.
 
-- Hardware integrations belong in [packages/sdk](packages/sdk). Keep hardware
-  support, live readiness and permission checks separate.
+- Use the pinned [Vulcan SDK](docs/rust-architecture.md) for native robot
+  transport, control and recording. Keep UI adapters in [packages/sdk](packages/sdk).
+  Keep hardware support, live readiness and permission checks separate.
 - View-owned operations use `src/workspace/agent-tools.json` and
   `src/workspace/lib/studio-actions.ts`. Native services use the Rust registry.
   Expose a compact status read and an explicit stop or cancellation path
