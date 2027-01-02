@@ -9,9 +9,17 @@ Review the exact commit before approving the macOS jobs in GitHub Actions.
 
 Download the `verified-<tag>-<attempt>` artifact from the run within 14 days.
 Actions artifacts in this public repository are accessible to signed-in users.
-Candidate runs stop after a storage dry run. They cannot run the publish job,
-change the live updater feed or create a GitHub Release. The manifests describe
-planned storage URLs. Use the bundled files for testing.
+After a successful run, the candidate publisher verifies the tagged commit,
+signatures and checksums and stages the immutable version folder in Spaces.
+Only `rc/downloads.json` advances. It powers the optional candidate downloads
+on the website. Stable aliases, the updater and GitHub Releases stay unchanged.
+To retry or stage an earlier verified run, dispatch **Publish Studio release
+candidate** from main with its numeric Actions run ID before artifacts expire.
+An older candidate cannot replace a newer candidate index.
+
+Stable Windows builds require the configured Vulcan Robotics EV certificate.
+A hosted runner without that identity fails the stable build. Candidates use
+only updater signing. Keep the token on a trusted signing machine.
 
 ## Publish a release
 
@@ -85,13 +93,13 @@ Do not copy the kiosk update signing key: the desktop uses its own trust key.
 Keep the updater public key already committed in `src-tauri/tauri.conf.json`.
 A new private key cannot update installations that trust the old public key.
 
-Windows uses `windows-2022` hosted runners with Authenticode disabled. This removes
+Windows candidates use `windows-2022` with Authenticode disabled. This removes
 the physical EV token requirement while retaining cryptographic Tauri updater
 signatures. Windows may show an unknown-publisher/SmartScreen warning on fresh
 installation. To use the existing EV certificate on a local Windows build, set
 `WINDOWS_AUTHENTICODE=true` and expose the SafeNet token to that account. The script
 then checks its subject, issuer, expiry and private key, and verifies Authenticode
-on both app and installer. Enabling this in CI also requires changing the Windows
+on both app and installer. Completing a stable build in CI requires changing the Windows
 matrix to the dedicated signing runner. macOS signing and notarization remain
 required for normal installation and updates.
 

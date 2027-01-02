@@ -16,6 +16,8 @@ test('only verified stable builds can publish', () => {
     expect(publish.needs).toEqual(['prepare', 'verify']);
     expect(JSON.stringify([prepare, native, verify])).not.toContain('secrets.SPACES_');
     expect(JSON.stringify(verify)).toContain('--dry-run');
+    const build = native.steps.find(step => step.name === 'Native signed build');
+    expect(build.env.WINDOWS_AUTHENTICODE).toContain("matrix.platform == 'windows' && needs.prepare.outputs.channel == 'stable' && 'true' || 'false'");
     expect(verify.needs).toEqual(['prepare', 'native']);
 });
 
@@ -38,4 +40,16 @@ test('reject unsupported prereleases, malformed tags, branches, and manual runs 
     expect(() => plan({ ...event, REF: 'refs/heads/v1.2.3' })).toThrow('stable tag');
     expect(() => plan({ ...event, EVENT: 'workflow_dispatch' })).toThrow('stable tag');
     expect(() => plan({ ...event, REF_NAME: 'v1.2.4' })).toThrow('stable tag');
+});
+
+test('candidate uploads require a verified tagged run and cannot promote stable', () => {
+    const workflow = Bun.YAML.parse(readFileSync('.github/workflows/desktop-candidate.yml', 'utf8'));
+    const steps = workflow.jobs.stage.steps;
+    expect(workflow.permissions).toEqual({ actions:'read', contents:'read' });
+    expect(workflow.on.workflow_run.workflows).toEqual(['Vulcan Studio release']);
+    expect(steps[1].run).toContain('git merge-base --is-ancestor');
+    expect(steps[1].run).toContain('.conclusion == "success"');
+    expect(steps.at(-2).run).toContain('--candidate --dry-run');
+    expect(steps.at(-1).run).toEndWith('--candidate');
+    expect(JSON.stringify(steps)).not.toContain('--latest');
 });

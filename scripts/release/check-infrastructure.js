@@ -16,5 +16,5 @@ try {
         if (!apple.has(key)) missing.push('macos-signing/' + key);
     }
     if(missing.length) { console.error('Missing release secrets: '+missing.join(', ')); process.exitCode=1; }
-    else console.log('Release secrets are configured. Windows uses a hosted runner without Authenticode; updater signing is required on every platform. Run native --check commands to validate credentials.');
+    else console.log('Release secrets are configured. Stable Windows builds also require access to the EV token on the signing runner; updater signing is required on every platform. Run native --check commands to validate credentials.');
 } catch(error) { console.error(error.message); process.exitCode=1; }
