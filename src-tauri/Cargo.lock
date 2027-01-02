@@ -8163,7 +8163,7 @@ dependencies = [
 [[package]]
 name = "vulcan-client"
 version = "0.1.0"
-source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=7ca334c4055a057f7405715ab6e364d5dab95e26#7ca334c4055a057f7405715ab6e364d5dab95e26"
+source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=c3293c59972cc4e7af30dd02dff679281865f295#c3293c59972cc4e7af30dd02dff679281865f295"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -8179,12 +8179,12 @@ dependencies = [
 [[package]]
 name = "vulcan-core"
 version = "0.1.0"
-source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=7ca334c4055a057f7405715ab6e364d5dab95e26#7ca334c4055a057f7405715ab6e364d5dab95e26"
+source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=c3293c59972cc4e7af30dd02dff679281865f295#c3293c59972cc4e7af30dd02dff679281865f295"
 
 [[package]]
 name = "vulcan-recording"
 version = "0.1.0"
-source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=7ca334c4055a057f7405715ab6e364d5dab95e26#7ca334c4055a057f7405715ab6e364d5dab95e26"
+source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=c3293c59972cc4e7af30dd02dff679281865f295#c3293c59972cc4e7af30dd02dff679281865f295"
 dependencies = [
  "arrow",
  "chrono",
@@ -8197,7 +8197,7 @@ dependencies = [
 [[package]]
 name = "vulcan-sdk"
 version = "0.1.0"
-source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=7ca334c4055a057f7405715ab6e364d5dab95e26#7ca334c4055a057f7405715ab6e364d5dab95e26"
+source = "git+https://github.com/vulcan-forge/vulcan-sdk.git?rev=c3293c59972cc4e7af30dd02dff679281865f295#c3293c59972cc4e7af30dd02dff679281865f295"
 dependencies = [
  "vulcan-client",
  "vulcan-core",

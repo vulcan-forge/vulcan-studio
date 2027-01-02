@@ -15,6 +15,8 @@ export type Robot = {
   commandPort?: number;
   observationPort?: number;
   hostRunning?: boolean;
+  firmwareVersion?: string;
+  runtimeVersion?: string;
   hostVersion?: string;
   kioskVersion?: string;
 };

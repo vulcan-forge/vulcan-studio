@@ -3343,6 +3343,9 @@ dialog.ai-dialog.model-dialog[open] {display:flex;flex-direction:column}
 .workspace-body:has(> .station-panel) .model-picker-trigger > span.model-choice {flex-wrap:wrap;font-size:12px}
 .station-panel .panel-heading {flex:none;min-height:64px;height:auto;padding:12px 18px}
 .station-panel .station-identity {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 18px;min-width:0;line-height:1.45}
+.station-versions {font-size:12px;color:#91a3b7}
+.station-versions summary {cursor:pointer}
+.station-versions[open] span {display:block;margin-top:4px}
 .station-identity strong {font-size:17px;overflow-wrap:anywhere}
 .station-identity span {color:#91a3b7;font-size:12px;white-space:normal}
 .station-identity b {color:#e0e8f1;font-weight:500}

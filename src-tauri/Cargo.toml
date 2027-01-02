@@ -57,7 +57,7 @@ migration = { path = "migration" }
 russh = { version = "0.66.2", default-features = false, features = ["ring", "rsa"] }
 
 # Keep the desktop limited to client transport and episode export.
-vulcan-sdk = { git = "https://github.com/vulcan-forge/vulcan-sdk.git", rev = "7ca334c4055a057f7405715ab6e364d5dab95e26", default-features = false, features = ["client", "recording"] }
+vulcan-sdk = { git = "https://github.com/vulcan-forge/vulcan-sdk.git", rev = "c3293c59972cc4e7af30dd02dff679281865f295", default-features = false, features = ["client", "recording"] }
 
 
 [target.'cfg(windows)'.dependencies]

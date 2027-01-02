@@ -16,7 +16,7 @@ export const cameraKeys = ["front_left", "front_bottom", "front_right", "wrist_l
 const joints = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"];
 const title = (key: string) => key.charAt(0).toUpperCase() + key.slice(1).replaceAll("_", " ");
 
-type IdentitySource = Pick<Robot, "name" | "model" | "ipAddress" | "bridgeId" | "kioskVersion" | "hostVersion">;
+type IdentitySource = Pick<Robot, "name" | "model" | "ipAddress" | "bridgeId" | "kioskVersion" | "hostVersion" | "firmwareVersion" | "runtimeVersion">;
 
 function cleanVersion(value?: string) {
   return typeof value === "string" && /^v?\d+\.\d+\.\d+(?:[-+][a-z0-9.+-]+)?$/i.test(value)
@@ -27,13 +27,16 @@ export function robotIdentity(robot?: IdentitySource,
   host?: { address: string; version?: string }) {
   const parts = robot?.name.split(/\s+·\s+/) || [];
   const ip = host?.address || robot?.ipAddress || parts.find(v => /^\d+(?:\.\d+){3}$/.test(v));
-  // Older Studio LAN rows kept the UDP field name even though the host
-  // advertises its own binary version. A paired station can report Kiosk separately.
-  const legacyLan = robot?.bridgeId === "desktop-lan" && !robot.hostVersion;
-  const hostVersion = cleanVersion(host?.version ?? robot?.hostVersion ?? (legacyLan ? robot?.kioskVersion : undefined));
-  const kioskVersion = cleanVersion((legacyLan ? undefined : robot?.kioskVersion) ?? parts.find(v => /^v\d+\./.test(v)));
+  // Older native LAN packets mislabeled the runtime as kiosk_version.
+  // Never infer an installed release from that field or a LAN display name.
+  const native = robot?.bridgeId === "desktop-lan";
+  const legacy = native && !robot.firmwareVersion && !robot.hostVersion;
+  const runtimeVersion = cleanVersion(robot?.runtimeVersion ?? host?.version ?? robot?.hostVersion ??
+    (legacy ? robot?.kioskVersion : undefined));
+  const firmwareVersion = cleanVersion(robot?.firmwareVersion ?? (legacy ? undefined : robot?.kioskVersion) ??
+    (native ? undefined : parts.find(v => /^v\d+\./.test(v))));
   const name = parts.find(v => v !== ip && !/^v\d+\./.test(v)) || robot?.model || "Sourccey";
-  return { name: name === "sourccey" ? "Sourccey" : name, ip, hostVersion, kioskVersion };
+  return { name: name === "sourccey" ? "Sourccey" : name, ip, firmwareVersion, runtimeVersion };
 }
 
 // Keep the canonical spelling in transcripts. The robot's speech engine
@@ -44,8 +47,7 @@ export function speakerText(text:string){
 
 export function DiscoveryIdentity({ robot }: { robot: IdentitySource }) {
   const info = robotIdentity(robot);
-  const details = [info.ip, info.hostVersion && "Host v" + info.hostVersion,
-    info.kioskVersion && "Kiosk v" + info.kioskVersion].filter(Boolean);
+  const details = [info.ip, info.firmwareVersion && "Firmware v" + info.firmwareVersion].filter(Boolean);
   return <strong className="discovery-name">{info.name}<small>{details.join(" · ")}</small></strong>;
 }
 
@@ -53,8 +55,10 @@ export function Identity({ info }: { info: ReturnType<typeof robotIdentity> }) {
   return <div className="station-identity">
     <strong>{info.name}</strong>
     <span>IP <b>{info.ip || "Unavailable"}</b></span>
-    {info.hostVersion && <span>Robot host <b>v{info.hostVersion}</b></span>}
-    {info.kioskVersion && <span>Kiosk <b>v{info.kioskVersion}</b></span>}
+    <details className="station-versions">
+      <summary>Firmware <b>{info.firmwareVersion ? "v" + info.firmwareVersion : "Unknown"}</b></summary>
+      <span>Runtime <b>{info.runtimeVersion ? "v" + info.runtimeVersion : "Unknown"}</b></span>
+    </details>
   </div>;
 }
 
