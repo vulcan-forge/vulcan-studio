@@ -351,6 +351,20 @@ See [packages/README.md](../packages/README.md) for the extension contract. Unim
 packages cannot be installed. Closing the package dialog does not interrupt an
 active install; reopening it restores progress.
 
+## Simulator controls and development
+
+Drive with WASD or the arrow keys. Z and X turn, Q and E move the lift, and Space stops motion.
+Use **Home** for the floor plan, **Follow** for a closer view, or **Eyes** for the robot camera.
+**Map** works without WebGL. Reset clears simulator missions and returns to one robot.
+
+The simulator approximates planar motion and body clearance. It does not model forces,
+arm contact or hardware timing. See [motion and routing](../src/app/simulator/)
+and [agent actions](studio-actions.md). Run `bun test tests/frontend/simulator.test.ts` for motion checks.
+
+The normal build uses the committed `public/sourccey-v11.glb` model. To regenerate
+the reduced V1.1 visuals from the original joint hierarchy, use NumPy, SciPy and fast-simplification and run
+`python scripts/build/simulator_model.py path/to/V1.1/robot/urdf/Sourccey.urdf`.
+
 ## Checks
 
 ```sh

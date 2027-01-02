@@ -1,138 +1,78 @@
 # Vulcan Studio
 
-Studio and the [SDK](packages/sdk) are [MIT licensed](LICENSE). See [branding and assets](BRANDING.md) for logo, model and hosted service boundaries.
+**Control Sourccey with your AI agent, from one robot to a fleet.**
 
-**One desktop workspace for your AI agents and robots.**
+Bring your own agent subscription or connect a local model. Your agent can read sensors, inspect camera feeds, and run authorized commands on Sourccey. Use the [Universal Robot Connector](docs/universal-connector.md) to control multiple robots from one desktop workspace.
 
-Pick an agent, select a robot, and ask what it sees. Check the live camera
-feed alongside the conversation, inspect sensor readings, and review a
-proposed move before you run it.
+[Install with an agent](#install-with-an-agent) · [Try the simulator](#try-the-simulator) · [Connect an agent](#connect-an-agent) · [Developer guide](#developer-guide) · [MIT license](LICENSE)
 
-Studio supports **Sourccey** today. We're building toward a workspace where
-you can switch between different kinds of robots and keep using the same
-agents, chat, and controls.
+![Vulcan Studio showing Sourccey’s device status beside a chat that flags the offline right gripper](docs/images/agent-workspace.png)
 
-[Set up with an agent](#set-up-with-an-agent) · [Run manually](#run-manually) · [First chat](#first-chat) · [Docs](#documentation)
+*Example conversation with simulated telemetry. The agent identifies the offline gripper without moving Sourccey.*
 
-## What you can do
+## Install with an agent
 
-- **Try Sourccey without hardware.** Choose **Try Sourccey simulator** before
-  connecting a robot. Drive through the house and park on the orange circle in the bedroom.
-- **Coordinate robots.** Use **Missions** to assign and report tasks. In the
-  simulator, add up to four Sourcceys and send each to a different room.
-  [Control Studio from an agent](docs/studio-actions.md) or
-  [add a robot adapter](packages/sdk).
-- **Bring your agent.** Connect Codex, Claude Code, Grok Build, Antigravity,
-  or a local model. Codex and Claude Code can read sensors directly.
-- **Control remotely.** Choose **Control remotely** to open Vulcan App.
-  Sign in and pair in that browser before leaving the robot. Use **Find paired
-  robots**, **Connect**, then **Enable** for manual control when ready.
-  The hosted app is optional. Local discovery and simulation work without it.
-- **Inspect a robot.** Discover it on your network, open its cameras, and
-  compare live readings with recent logs.
-- **Review actions.** Check the selected robot and proposed movement beside
-  chat. Choose **Run once** to approve a single request.
-- **Work from your phone.** Link your devices to send requests back to
-  Studio. You approve each request on the desktop.
-
-Studio runs on Windows, macOS, and Linux. You can explore the workspace
-without a robot or a Vulcan account.
-
-## Practice without hardware
-
-The `/simulator/` page works in the static Studio build and in the browser.
-Hold the on-screen buttons, WASD or arrows to drive. Z/X turn, Q/E raise and
-lower the lift, and Space stops. Go through the kitchen or the office to reach the bedroom.
-Each teal threshold is an open doorway. Use Home for the full layout, Follow
-for a closer view, Eyes for the onboard camera and Map for positioning. The map
-also works without WebGL. Reset returns to one robot and clears simulator missions. No account, AI,
-robot connection, or optional package is required.
-
-The preview uses approximate planar motion, body clearance and a virtual
-front camera. It does not model forces, arm contact or hardware timing.
-The motion and routing code lives in `src/app/simulator/`. The simulator
-shares the [mission board and agent actions](docs/studio-actions.md) with
-Studio. Its robot model lives in `public/sourccey-v11.glb`. The GLB contains
-reduced V1.1 visuals in their original joint hierarchy. To regenerate it,
-run `python scripts/build/simulator_model.py path/to/V1.1/robot/urdf/Sourccey.urdf`
-with NumPy, SciPy and fast-simplification installed. The normal build uses the
-committed asset. Run `bun test tests/frontend/simulator.test.ts` for motion checks.
-
-## Set up with an agent
-
-Paste this prompt into a coding agent that can run commands on your computer.
+**Developer preview for Windows, macOS, and Linux.** Desktop installers are in progress. You can run Studio from source today. Paste this prompt into a coding agent that can use your terminal.
 
 ```text
-Set up Vulcan Studio from https://github.com/vulcan-forge/vulcan-studio.
-Reuse my checkout if present, otherwise clone main. Read AGENTS.md and the
-README. Check my OS and prerequisites, then follow “Run manually” to launch
-the native app. Ask before installing system tools. Preserve my local changes
-and .env. Skip optional packages, provider sign-in, and robot connections.
-Verify the Studio window opens if you can see it. Otherwise tell me what
-to check. Give me the command to start it again.
+Help me run Vulcan Studio from source on this computer.
+Use https://github.com/vulcan-forge/vulcan-studio.git. Reuse my checkout
+if one exists, or clone the default branch. Read AGENTS.md and the README
+in that checkout. Check my OS and build tools, then follow “Manual setup”.
+Ask before installing system tools. Preserve my changes and any .env file.
+Launch Studio and verify the window opens, or tell me how to check it.
+Leave sign-in, optional downloads and robot connections to me.
+Finish with the command I can use to start Studio again.
 ```
 
-## Run manually
+<details>
+<summary><strong>Manual setup</strong></summary>
 
-Install Git, Bun, Python 3, Rust, and the
-[Tauri prerequisites for your OS](https://v2.tauri.app/start/prerequisites/).
-Use the Node.js version in [`.nvmrc`](.nvmrc) or another version supported by
-[`package.json`](package.json).
-
-**Get the source** or open a terminal in the root of your existing checkout.
+Install Git with Git LFS, Bun, Rust, Node.js (see [`.nvmrc`](.nvmrc)) and the [Tauri prerequisites for your platform](https://v2.tauri.app/start/prerequisites/). This checkout also uses Python 3 and [uv](https://docs.astral.sh/uv/getting-started/installation/) for setup.
 
 ```sh
+git lfs install
 git clone https://github.com/vulcan-forge/vulcan-studio.git
 cd vulcan-studio
-```
-
-**Check your tools and prepare the app.** On Windows, use `python` in place
-of `python3` if that is how you run Python 3.
-
-```sh
+git lfs pull
 bun run setup:check
 bun install --frozen-lockfile
 python3 setup/desktop/setup_dev.py
-```
-
-**Launch Studio** from the repository root. Use this same command on future runs.
-
-```sh
 bun tauri dev
 ```
 
-When **Discover robots** appears, you're ready. Press Ctrl+C in the terminal
-to stop the development server. If startup fails, try the
-[troubleshooting prompt](docs/studio-guide.md#fix-a-failed-launch).
+On Windows, use `python` if that is your Python 3 command. If the setup check reports a missing tool, run its version command directly in the same terminal (for example, `cargo --version`). If the required versions are present, continue with `bun install --frozen-lockfile`.
 
-## First chat
+When **Discover robots** appears, Studio is ready. Run `bun tauri dev` from the repository root to start it again. [Troubleshoot startup](docs/studio-guide.md#fix-a-failed-launch)
 
-Open **Agents → Set up** and follow the prompts for your provider. For a local
-server, choose **Agents → Local model → Set up**, select a running model, and
-click **Connect model**. Keep API keys out of chat.
+</details>
 
-Try this in Studio before connecting hardware.
+## Try the simulator
 
-```text
-Walk me through discovering a robot on my network and checking its status.
-Explain what I should see at each step. Don't connect or send commands.
-```
+Choose **Try Sourccey simulator** in Studio. Add up to four robots with **+ Robot**, select one, and use **Go to…** to send it to a room. Open **Missions** to divide work across the fleet. Assigning a mission records a plan. Movement is a separate action.
 
-With a Sourccey connected, select it and try this with Codex or Claude Code.
+![Four simulated Sourccey robots in the living room, kitchen, office and bedroom, with the fourth robot parked on its target](docs/images/sourccey-fleet.png)
 
-```text
-Read the selected robot's status and summarize any warnings. Tell me which
-readings are stale or missing. Don't move the robot or change any settings.
-```
+*The simulator runs without hardware, an AI subscription, or a Vulcan account.*
 
-## Documentation
+## Connect an agent
 
-- [Setup options and troubleshooting](docs/studio-guide.md#optional-setup-and-troubleshooting)
-- [Providers, local models, and discovery](docs/studio-guide.md#connections-and-discovery)
-- [Robot controls](docs/robot-control.md), [camera teleoperation](docs/studio-guide.md#camera-teleoperation), and [dataset export](docs/studio-guide.md#local-datasets)
-- [Agent tools, API, and MCP](docs/app-tools.md)
-- [Local development checks](docs/studio-guide.md#checks)
-- [Publishing a release](docs/desktop-releases.md) · [GitHub Releases](https://github.com/vulcan-forge/vulcan-studio/releases)
+| Bring your own | How to connect |
+| --- | --- |
+| Agent subscription | Open **Agents → Set up** and sign in with Codex, Grok Build, or Google Antigravity. Provider limits apply. |
+| Local model | Choose **Agents → Local model** and select a running model from Ollama, LM Studio, or another [compatible local server](docs/studio-guide.md#local-models). |
+| External agent | Connect through [MCP or the HTTP API](docs/app-tools.md) and grant access to the tools you want it to use. |
 
-Run checks locally while developing. Only stable tags such as `v0.1.5` trigger
-GitHub Actions. Branch pushes, pull requests, and release candidates skip it.
+Codex and Claude Code support direct sensor reads. Claude Code uses [separately billed API access](docs/studio-guide.md#connections-and-discovery). With Sourccey selected, try this first.
+
+> Check both grippers and wrist cameras. Which readings are missing or stale? Keep the robot still.
+
+For movement, check the target robot and proposed action before choosing **Run once**. When working with a fleet, check each robot’s permissions. [How agent actions work](docs/studio-actions.md)
+
+## Developer guide
+
+Studio is an open-source desktop application built with Rust, Tauri, Next.js, TypeScript, and Bun. Sourccey is supported out of the box. To integrate another robot, start with the [connector protocol](docs/universal-connector.md) and [adapter guide](packages/sdk).
+
+[Studio guide](docs/studio-guide.md) · [Robot controls](docs/robot-control.md) · [Camera teleoperation](docs/studio-guide.md#camera-teleoperation) · [Local datasets](docs/studio-guide.md#local-datasets) · [Development checks](docs/studio-guide.md#checks)
+
+Studio’s code and documentation are [MIT licensed](LICENSE). [Branding and model assets](BRANDING.md) have separate terms.

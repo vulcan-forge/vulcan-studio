@@ -1,0 +1,2 @@
+# Serve README screenshots directly from Git, including in source archives.
+*.png -filter binary

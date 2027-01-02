@@ -86,7 +86,7 @@ The following tools take `{"robot_id":"<connected LAN robot id>"}`.
 
 The desktop uses only `gpt-6.3-astra` for camera predictions. An agent can
 coordinate a session without receiving its images or providing an API key.
-Use `stop_robot` for a host stop. See [camera teleoperation](../README.md#camera-teleoperation)
+Use `stop_robot` for a host stop. See [camera teleoperation](studio-guide.md#camera-teleoperation)
 for movement limits, data handling and recording.
 
 ### Robot-mounted cameras
